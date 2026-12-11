@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/saola", "crates/saola-core"]
+exclude = ["desktop", "vendor/servo"]
 resolver = "2"
 
 [workspace.package]

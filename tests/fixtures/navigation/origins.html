@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Checking origins</title>
+  <style>
+    input { position: absolute; left: 8px; top: 80px; }
+    iframe { margin-top: 64px; }
+  </style>
+  <h1>Origin separation fixture</h1>
+  <input type="file" aria-label="Test file selection">
+  <script>
+    function openFrame(url) {
+      return new Promise(resolve => {
+        const frame = document.createElement("iframe");
+        function ready(event) {
+          if (event.source === frame.contentWindow && event.origin === url.origin
+              && event.data === "Origin fixture ready") {
+            window.removeEventListener("message", ready);
+            resolve(frame);
+          }
+        }
+        window.addEventListener("message", ready);
+        frame.src = url;
+        document.body.append(frame);
+      });
+    }
+
+    async function checkOrigins() {
+      const same = new URL("origin-frame.html", location.href);
+      const cross = new URL(same);
+      cross.hostname = "localhost";
+      const [local, foreign] = await Promise.all([openFrame(same), openFrame(cross)]);
+      if (local.contentWindow.document.title !== "Origin fixture frame") {
+        throw new Error("Same-origin frame could not be read");
+      }
+      try {
+        void foreign.contentWindow.document;
+      } catch (error) {
+        if (error.name === "SecurityError") {
+          document.title = "Origin checks passed";
+          return;
+        }
+        throw error;
+      }
+      throw new Error("Cross-origin frame was readable");
+    }
+
+    checkOrigins().catch(error => { document.title = String(error); });
+  </script>
+</html>

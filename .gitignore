@@ -1,4 +1,5 @@
 /target/
+/desktop/target/
 /vendor/servo/
 /.saola/
 *.log

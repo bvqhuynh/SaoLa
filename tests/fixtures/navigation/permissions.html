@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Checking browser APIs</title>
+  <h1>Browser security fixture</h1>
+  <script>
+    const denied = new Promise((resolve, reject) => {
+      if (!navigator.geolocation) {
+        reject(new Error("Geolocation unavailable"));
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        () => reject(new Error("Geolocation granted")),
+        error => error.code === 1 ? resolve() : reject(new Error("Geolocation failed")),
+        { timeout: 5000 },
+      );
+    });
+
+    async function verifyP521() {
+      const keys = await crypto.subtle.generateKey(
+        { name: "ECDSA", namedCurve: "P-521" }, false, ["sign", "verify"],
+      );
+      const algorithm = { name: "ECDSA", hash: "SHA-512" };
+      const message = new TextEncoder().encode("SaoLa loopback check");
+      const signature = await crypto.subtle.sign(algorithm, keys.privateKey, message);
+      if (!await crypto.subtle.verify(algorithm, keys.publicKey, signature, message)) {
+        throw new Error("P-521 signature verification failed");
+      }
+    }
+
+    Promise.all([denied, verifyP521()]).then(
+      () => { document.title = "Browser API checks passed"; },
+      error => { document.title = String(error); },
+    );
+  </script>
+</html>

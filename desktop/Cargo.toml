@@ -1,0 +1,43 @@
+[package]
+name = "saola-desktop"
+version = "0.1.0-alpha.0"
+edition = "2024"
+publish = false
+
+# The CLI workspace remains buildable before the Servo checkout is fetched.
+[workspace]
+resolver = "2"
+
+[dependencies]
+egui = { version = "0.38", features = ["default_fonts"] }
+egui_glow = { version = "0.38", features = ["clipboard", "winit"] }
+euclid = "0.22"
+rusqlite = "0.38"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "logging", "std", "tls12"] }
+saola-core = { path = "../crates/saola-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+servo = { path = "../vendor/servo/components/servo", default-features = false, features = ["bundled", "default_tooling", "default_web_features", "harfrust", "js_jit", "media-gstreamer", "multiprocess"] }
+tempfile = "3"
+url = "2.5"
+winit = "0.30.13"
+
+[target.'cfg(windows)'.dependencies]
+servo = { path = "../vendor/servo/components/servo", default-features = false, features = ["no-wgl"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+# Match the upstream profile to keep the Windows script archive within the linker limit.
+[profile.dev.package.servo-script]
+codegen-units = 16
+
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.sha1]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

@@ -1,0 +1,123 @@
+diff --git a/components/constellation/constellation.rs b/components/constellation/constellation.rs
+index 4f20c3692230e83bf3787e303288d2dcb095a557..237aa1c45e1c8ecb7d3c455be1411a8657f62666 100644
+--- a/components/constellation/constellation.rs
++++ b/components/constellation/constellation.rs
+@@ -111,12 +111,13 @@ use embedder_traits::resources::ResourceBytes;
+ use embedder_traits::resources::{self, Resource};
+ use embedder_traits::user_contents::{UserContentManagerId, UserContents};
+ use embedder_traits::{
+-    AnimationState, EmbedderControlId, EmbedderControlResponse, EmbedderProxy, FocusSequenceNumber,
+-    GenericEmbedderProxy, InputEvent, InputEventAndId, InputEventOutcome, JSValue,
+-    JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
+-    MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
+-    NewWebViewDetails, PaintHitTestResult, Theme, ViewportDetails, WakeLockDelegate, WakeLockType,
+-    WebDriverCommandMsg, WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand,
++    AnimationState, EmbedderControlId, EmbedderControlResponse, EmbedderMsg, EmbedderProxy,
++    FocusSequenceNumber, GenericEmbedderProxy, InputEvent, InputEventAndId, InputEventOutcome,
++    JSValue, JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, LoadStatus,
++    MediaSessionActionType, MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction,
++    MouseButtonEvent, NewWebViewDetails, PaintHitTestResult, Theme, ViewportDetails,
++    WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverLoadStatus,
++    WebDriverLoadStatusMessage, WebDriverScriptCommand,
+ };
+ use euclid::default::Size2D as UntypedSize2D;
+ use fonts::SystemFontServiceProxy;
+@@ -4698,12 +4699,20 @@ where
+             return;
+         };
+ 
++        let is_top_level = change.browsing_context_id == BrowsingContextId::from(webview_id);
++        if !is_top_level {
++            // Release the iframe load blocker before removing the pending pipeline.
++            self.handle_subframe_load_finished(new_pipeline_id, true, false);
++        }
+         self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
+ 
+-        if change.browsing_context_id == BrowsingContextId::from(webview_id) &&
+-            !self.webview_is_navigating(webview_id)
+-        {
++        if is_top_level && !self.webview_is_navigating(webview_id) {
+             self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
++            self.embedder_proxy
++                .send(EmbedderMsg::NotifyLoadStatusChanged(
++                    webview_id,
++                    LoadStatus::Stopped,
++                ));
+         }
+ 
+         if let Some(webview) = self.webviews.get_mut(&webview_id) {
+diff --git a/components/script/event_loop/script_thread.rs b/components/script/event_loop/script_thread.rs
+index d5ab2687da94d2e279d75d2cc23667d06aaa935c..bf1dc7ecc065b22bcb2b77290f4746bed76dac58 100644
+--- a/components/script/event_loop/script_thread.rs
++++ b/components/script/event_loop/script_thread.rs
+@@ -50,7 +50,7 @@ use embedder_traits::{
+ use encoding_rs::Encoding;
+ use fonts::{FontContext, SystemFontServiceProxy, WebFontLoadEvent};
+ use headers::{HeaderMapExt, LastModified, ReferrerPolicy as ReferrerPolicyHeader};
+-use http::header::REFRESH;
++use http::header::{CONTENT_DISPOSITION, REFRESH};
+ use hyper_serde::Serde;
+ use jiff::ZonedDateTime;
+ use js::context::{JSContext, NoGC};
+@@ -3258,15 +3258,30 @@ impl ScriptThread {
+         // 2. If response's status is 204 or 205, then abort these steps.
+         //
+         // TODO: The specification has been updated and we no longer should abort.
+-        let is_204_205 = match metadata {
+-            Some(metadata) => metadata.status.in_range(204..=205),
+-            _ => false,
+-        };
+-
+-        if is_204_205 {
+-            // If we have an existing window that is being navigated:
+-            if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
+-                let window_proxy = window.window_proxy();
++        let has_no_content = metadata.is_some_and(|metadata| metadata.status.in_range(204..=205));
++        // SaoLa has no download handler. Stop attachment navigations before constructing a
++        // document so neither the declared MIME type nor sniffing can turn one into a page.
++        let is_attachment = metadata
++            .and_then(|metadata| metadata.headers.as_ref())
++            .is_some_and(|headers| {
++                headers.get_all(CONTENT_DISPOSITION).iter().any(|value| {
++                    value
++                        .as_bytes()
++                        .split(|byte| *byte == b';')
++                        .next()
++                        .is_some_and(|disposition| {
++                            disposition.trim_ascii().eq_ignore_ascii_case(b"attachment")
++                        })
++                })
++            });
++
++        let mut load = self.incomplete_loads.borrow_mut().remove(idx);
++        if has_no_content || is_attachment {
++            load.controller.terminate();
++            if let Some(window_proxy) = self
++                .window_proxies
++                .find_window_proxy(load.browsing_context_id)
++            {
+                 // https://html.spec.whatwg.org/multipage/
+                 // #navigating-across-documents:delaying-load-events-mode-2
+                 if window_proxy.parent().is_some() {
+@@ -3289,7 +3304,6 @@ impl ScriptThread {
+             return None;
+         };
+ 
+-        let load = self.incomplete_loads.borrow_mut().remove(idx);
+         metadata.map(|meta| self.load(cx, meta, load, origin))
+     }
+ 
+diff --git a/components/servo/webview.rs b/components/servo/webview.rs
+index 22432b6c3f9e67d3a5613429c9dea3f3c2155382..cd40e3de49f4851fd5f8368038af14ebff021d9f 100644
+--- a/components/servo/webview.rs
++++ b/components/servo/webview.rs
+@@ -338,7 +338,8 @@ impl WebView {
+     }
+ 
+     pub(crate) fn set_load_status(self, new_value: LoadStatus) {
+-        if self.inner().load_status == new_value {
++        // Two successive navigations can stop before a document reports Started.
++        if self.inner().load_status == new_value && new_value != LoadStatus::Stopped {
+             return;
+         }
+         self.inner_mut().load_status = new_value;
