@@ -1,0 +1,7 @@
+[package]
+name = "saola"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+saola-core = { path = "../saola-core" }

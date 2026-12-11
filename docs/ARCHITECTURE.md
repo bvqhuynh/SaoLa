@@ -1,0 +1,9 @@
+# Architecture
+
+The desktop package owns a native winit window, one Servo instance, and one Servo WebView per tab. The winit proxy wakes Servo on the window thread. Tabs share an offscreen surface. The selected tab supplies the frame and receives page input. egui draws the chrome and composes the offscreen surface through Servo's framebuffer callback. Servo owns navigation, rendering, networking, and JavaScript.
+
+The root workspace contains the `saola` CLI scaffold and the engine-neutral `saola-core` tab model. The separate `desktop` workspace depends on the pinned local Servo checkout so the root workspace can build before Servo is available. The tab model tracks requested and committed addresses, titles, and loading state separately. Servo events determine the committed address.
+
+Closing a tab drops its WebView. Closing the last tab opens a fresh blank tab. The application opens a fresh browser session each time. The library holds bookmarks and the 512 most recent distinct completed HTTP(S) addresses across tabs. The default session keeps the library in memory and uses Servo's temporary storage. `--profile` opens an explicit profile directory with a single-writer lock and separate storage and cache directories for Servo. Library writes sync a staging file before replacing `library.json`. Reopening under the lock discards abandoned staging files in the reserved `.saola-library-<id>.tmp` format. Clearing history rewrites the library with bookmarks preserved. See the [security baseline](SECURITY.md) for the Windows process model.
+
+Windows native builds use the pinned checkout's `mach exec` environment, the desktop workspace's lockfile, and the tracked [attachment navigation patch](../patches/servo/attachment-navigation.patch). The patch stops document creation for attachment responses before the browser can parse or render their bodies. Preserve upstream notices when reusing code.
