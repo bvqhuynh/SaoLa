@@ -1,19 +1,40 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use egui::{Button, Color32, Frame, Id, Key, Layout, Modifiers, Panel, Rect, TextEdit, Visuals};
+use egui::{
+    Align, Button, Color32, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Panel,
+    Rect, RichText, Stroke, TextEdit, Visuals, vec2,
+};
 use egui_glow::EguiGlow;
 use euclid::default::{Point2D, Rect as PixelRect, Size2D};
 use saola_core::{LoadState, Tab, TabId};
 use servo::{OffscreenRenderingContext, RenderingContext, WindowRenderingContext};
 use url::Url;
-use winit::event::WindowEvent;
+use winit::event::{Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{Theme, Window};
 
 use crate::address;
-use crate::profile::{Profile, SavedPage};
+use crate::profile::Profile;
+use crate::settings::{Settings, ThemeMode};
 use crate::window::{BrowserEvent, TabView};
+
+mod icons;
+mod library;
+mod page_zoom;
+mod settings_dialog;
+mod suggestion_list;
+mod text;
+
+use icons::Icon;
+use library::Library;
+pub(crate) use library::LibrarySection;
+pub(crate) use page_zoom::PageZoom;
+use suggestion_list::SuggestionList;
+use text::Text;
+
+const NEW_TAB_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
+const HISTORY_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::H);
 
 pub enum Command {
     Navigate(Url),
@@ -22,7 +43,9 @@ pub enum Command {
     Reload,
     NewTab,
     SelectTab(TabId),
+    CycleTab { backward: bool },
     CloseTab(TabId),
+    ChangePageZoom(PageZoom),
     ToggleBookmark,
     ClearHistory,
 }
@@ -30,7 +53,7 @@ pub enum Command {
 pub struct ChromeOutput {
     pub page: Rect,
     pub command: Option<Command>,
-    pub address_focused: bool,
+    pub keyboard_in_chrome: bool,
 }
 
 pub struct ChromeState<'a> {
@@ -40,13 +63,23 @@ pub struct ChromeState<'a> {
     pub profile_error: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub page_zoom: u16,
 }
 
 pub struct Chrome {
     gui: EguiGlow,
     address: String,
     address_focused: bool,
+    address_composing: bool,
+    suggestions: SuggestionList,
+    focus_address_next: bool,
     error: Option<address::AddressError>,
+    library: Library,
+    about_open: bool,
+    settings: Settings,
+    settings_open: bool,
+    system_theme: Theme,
+    visible_tab: Option<TabId>,
 }
 
 impl Chrome {
@@ -55,6 +88,7 @@ impl Chrome {
         window: &Window,
         surface: &WindowRenderingContext,
         proxy: EventLoopProxy<BrowserEvent>,
+        settings: Settings,
     ) -> Self {
         let gui = EguiGlow::new(
             event_loop,
@@ -63,44 +97,145 @@ impl Chrome {
             Some(window.scale_factor() as f32),
             true,
         );
+        let suggestions = SuggestionList::new(proxy.clone());
+        gui.egui_ctx
+            .options_mut(|options| options.zoom_with_keyboard = false);
         gui.egui_ctx.set_request_repaint_callback(move |request| {
             if let Some(deadline) = Instant::now().checked_add(request.delay) {
                 let _ = proxy.send_event(BrowserEvent::RedrawAt(deadline));
             }
         });
-        let mut visuals = if window.theme() == Some(Theme::Dark) {
-            Visuals::dark()
-        } else {
-            Visuals::light()
-        };
-        visuals.selection.bg_fill = if visuals.dark_mode {
-            Color32::from_rgb(40, 106, 99)
-        } else {
-            Color32::from_rgb(178, 228, 217)
-        };
-        gui.egui_ctx.set_visuals(visuals);
+        for (theme, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true)] {
+            gui.egui_ctx.set_visuals_of(theme, chrome_visuals(dark));
+        }
+        let system_theme = window.theme().unwrap_or(Theme::Light);
+        set_theme(&gui.egui_ctx, settings.preferences().theme, system_theme);
+        text::configure_fonts(&gui.egui_ctx, settings.preferences().language);
         Self {
             gui,
             address: String::new(),
             address_focused: false,
+            address_composing: false,
+            suggestions,
+            focus_address_next: false,
             error: None,
+            library: Library::default(),
+            about_open: false,
+            settings,
+            settings_open: false,
+            system_theme,
+            visible_tab: None,
         }
     }
 
     pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
+        match event {
+            WindowEvent::ThemeChanged(theme) => {
+                self.system_theme = *theme;
+                set_theme(
+                    &self.gui.egui_ctx,
+                    self.settings.preferences().theme,
+                    *theme,
+                );
+                window.request_redraw();
+            }
+            WindowEvent::Resized(_) => self.visible_tab = None,
+            WindowEvent::Ime(Ime::Preedit(text, _)) if self.address_focused => {
+                self.address_composing = !text.is_empty();
+                self.suggestions.clear();
+            }
+            WindowEvent::Ime(Ime::Commit(_) | Ime::Disabled) => self.address_composing = false,
+            WindowEvent::Focused(false) => {
+                self.address_composing = false;
+                self.suggestions.clear();
+            }
+            _ => (),
+        }
         let result = self.gui.on_window_event(window, event);
         if result.repaint {
             window.request_redraw();
         }
-        result.consumed
+        result.consumed || self.about_open || self.settings_open || self.library.confirming_clear()
+    }
+
+    pub fn focus_address(&mut self) {
+        self.focus_address_next = true;
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn test_shortcut(&mut self, key: Key) {
+        self.test_key(key, Modifiers::COMMAND);
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn test_key(&mut self, key: Key, modifiers: Modifiers) {
+        for pressed in [true, false] {
+            self.gui
+                .egui_winit
+                .egui_input_mut()
+                .events
+                .push(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                });
+        }
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn test_text(&mut self, text: &str) {
+        self.gui
+            .egui_winit
+            .egui_input_mut()
+            .events
+            .push(egui::Event::Text(text.to_owned()));
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    #[track_caller]
+    pub(crate) fn test_suggestion_generation(&self) -> u64 {
+        self.suggestions.test_generation().unwrap_or_else(|| {
+            panic!(
+                "No suggestion request for {:?}, focused={}, composing={}",
+                self.address, self.address_focused, self.address_composing
+            )
+        })
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn test_has_suggestion_request(&self) -> bool {
+        self.suggestions.test_generation().is_some()
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn test_library_section(&self) -> Option<LibrarySection> {
+        self.library.visible_section()
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn test_settings_open(&self) -> bool {
+        self.settings_open
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn test_preferences(&self) -> (crate::settings::Preferences, egui::Theme) {
+        (self.settings.preferences(), self.gui.egui_ctx.theme())
     }
 
     pub fn reset_address(&mut self) {
         self.error = None;
         self.address_focused = false;
+        self.address_composing = false;
+        self.suggestions.clear();
         self.gui
             .egui_ctx
             .memory_mut(|memory| memory.surrender_focus(Id::unique("address")));
+    }
+
+    pub(crate) fn receive_suggestions(&mut self, id: u64, entries: Vec<String>) -> bool {
+        self.suggestions.receive(id, entries)
     }
 
     pub fn frame(
@@ -111,67 +246,205 @@ impl Chrome {
     ) -> ChromeOutput {
         let tab = state.active;
         if !self.address_focused && self.error.is_none() {
-            self.address.clone_from(&tab.url);
+            if tab.url == "about:blank" {
+                self.address.clear();
+            } else {
+                self.address.clone_from(&tab.url);
+            }
         }
+        let reveal_tab = self.visible_tab.replace(tab.id) != Some(tab.id);
         let mut page = Rect::NOTHING;
         let mut command = None;
         let rendering = surface.render_to_parent_callback().map(Arc::new);
         let address_id = Id::unique("address");
         let address = &mut self.address;
         let address_focused = &mut self.address_focused;
+        let address_composing = &mut self.address_composing;
+        let suggestions = &mut self.suggestions;
         let error = &mut self.error;
+        let library = &mut self.library;
+        let about_open = &mut self.about_open;
+        let settings_open = &mut self.settings_open;
+        let settings_issue = self.settings.issue();
+        let preferences = self.settings.preferences();
+        let mut next_preferences = preferences;
+        let text = text::strings(preferences.language);
+        let mut focus_requested = std::mem::take(&mut self.focus_address_next);
+        let can_bookmark = Url::parse(&tab.url)
+            .is_ok_and(|url| address::is_address(&url) && matches!(url.scheme(), "http" | "https"));
+        let bookmarked = can_bookmark && state.profile.bookmarked(&tab.url);
 
         self.gui.run(window, |root| {
-            let focus_address =
-                root.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::L));
-            let reload = root.input_mut(|input| {
-                input.consume_key(Modifiers::COMMAND, Key::R)
-                    || input.consume_key(Modifiers::NONE, Key::F5)
-            });
-            if reload {
-                command = Some(Command::Reload);
+            if !*about_open && !*settings_open && !library.confirming_clear() {
+                root.input_mut(|input| {
+                    focus_requested |= input.consume_key(Modifiers::COMMAND, Key::L);
+                    if input.consume_shortcut(&HISTORY_SHORTCUT) {
+                        library.open(LibrarySection::History);
+                    }
+                    if can_bookmark && input.consume_key(Modifiers::COMMAND, Key::D) {
+                        command = Some(Command::ToggleBookmark);
+                    }
+                    if input.consume_key(Modifiers::COMMAND, Key::R)
+                        || input.consume_key(Modifiers::NONE, Key::F5)
+                    {
+                        command = Some(Command::Reload);
+                    }
+                    if input.consume_shortcut(&NEW_TAB_SHORTCUT) {
+                        command = Some(Command::NewTab);
+                    }
+                    if input.consume_key(Modifiers::COMMAND, Key::W) {
+                        command = Some(Command::CloseTab(tab.id));
+                    }
+                    if !input.modifiers.alt {
+                        if input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
+                            command = Some(Command::CycleTab { backward: true });
+                        } else if input.consume_key(Modifiers::CTRL, Key::Tab) {
+                            command = Some(Command::CycleTab { backward: false });
+                        }
+                        if let Some(zoom) = page_zoom::shortcut(input) {
+                            command = Some(Command::ChangePageZoom(zoom));
+                        }
+                    }
+                    if let Some(index) = numbered_tab_shortcut(input)
+                        && let Some(view) = state.tabs.get(index)
+                    {
+                        let id = view.state().id;
+                        if id != tab.id {
+                            command = Some(Command::SelectTab(id));
+                        }
+                    }
+                    if input.consume_key(Modifiers::ALT, Key::ArrowLeft) && state.can_go_back {
+                        command = Some(Command::Back);
+                    }
+                    if input.consume_key(Modifiers::ALT, Key::ArrowRight) && state.can_go_forward {
+                        command = Some(Command::Forward);
+                    }
+                });
             }
-            if root.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::T)) {
-                command = Some(Command::NewTab);
-            }
-            if root.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::W)) {
-                command = Some(Command::CloseTab(tab.id));
-            }
-            tab_strip(root, &state, &mut command);
+            tab_strip(root, &state, reveal_tab, &mut command, text);
             Panel::top("navigation")
                 .frame(
                     Frame::new()
                         .fill(root.visuals().window_fill)
-                        .inner_margin(8.0),
+                        .inner_margin(Margin::symmetric(9, 6)),
                 )
                 .show(root, |ui| {
                     let mut submit = false;
+                    let mut chosen_suggestion = None;
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if ui
-                            .add_enabled(state.can_go_back, Button::new("Back"))
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if icons::button(ui, Icon::Back, text.back, state.can_go_back, false)
                             .clicked()
                         {
                             command = Some(Command::Back);
                         }
-                        if ui
-                            .add_enabled(state.can_go_forward, Button::new("Forward"))
-                            .clicked()
+                        if icons::button(
+                            ui,
+                            Icon::Forward,
+                            text.forward,
+                            state.can_go_forward,
+                            false,
+                        )
+                        .clicked()
                         {
                             command = Some(Command::Forward);
                         }
-                        if ui.button("Reload").clicked() {
+                        if icons::button(ui, Icon::Reload, text.reload, true, false).clicked() {
                             command = Some(Command::Reload);
                         }
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            submit = ui.button("Go").clicked();
+                        ui.add_space(3.0);
+                        if tab.url.starts_with("http://") {
+                            ui.label(RichText::new("HTTP").size(10.5).strong())
+                                .on_hover_text(text.http_tooltip);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let menu = icons::button(ui, Icon::Menu, text.menu, true, false);
+                            egui::Popup::menu(&menu)
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                .show(|ui| {
+                                    let shortcut = ui.ctx().format_shortcut(&NEW_TAB_SHORTCUT);
+                                    if ui
+                                        .add(Button::new(text.new_tab).shortcut_text(shortcut))
+                                        .clicked()
+                                    {
+                                        command = Some(Command::NewTab);
+                                        ui.close();
+                                    }
+                                    let shortcut = ui.ctx().format_shortcut(&HISTORY_SHORTCUT);
+                                    if ui
+                                        .add(Button::new(text.history).shortcut_text(shortcut))
+                                        .clicked()
+                                    {
+                                        library.open(LibrarySection::History);
+                                        ui.close();
+                                    }
+                                    if ui.button(text.bookmarks).clicked() {
+                                        library.open(LibrarySection::Bookmarks);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button(text.settings).clicked() {
+                                        *settings_open = true;
+                                        ui.close();
+                                    }
+                                    if ui.button(text.about).clicked() {
+                                        *about_open = true;
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if let Some(zoom) = page_zoom::menu(ui, state.page_zoom, text) {
+                                        command = Some(Command::ChangePageZoom(zoom));
+                                    }
+                                });
+                            if ui
+                                .add(
+                                    Button::selectable(library.is_open(), text.library)
+                                        .min_size(vec2(54.0, 28.0)),
+                                )
+                                .on_hover_text(text.library_tooltip)
+                                .clicked()
+                            {
+                                library.toggle();
+                            }
+                            let bookmark_label = if bookmarked {
+                                text.remove_bookmark
+                            } else {
+                                text.add_bookmark
+                            };
+                            if icons::button(
+                                ui,
+                                Icon::Bookmark,
+                                bookmark_label,
+                                can_bookmark,
+                                bookmarked,
+                            )
+                            .clicked()
+                            {
+                                command = Some(Command::ToggleBookmark);
+                            }
+                            submit = ui
+                                .add(Button::new(text.go).min_size(vec2(38.0, 28.0)))
+                                .clicked();
+                            if focus_requested || *settings_open || *about_open {
+                                suggestions.clear();
+                            }
+                            if ui.memory(|memory| memory.has_focus(address_id)) {
+                                chosen_suggestion = suggestions.keyboard(ui);
+                            }
                             let field = ui.add_sized(
-                                [ui.available_width(), 25.0],
+                                [ui.available_width(), 28.0],
                                 TextEdit::singleline(address)
                                     .id(address_id)
-                                    .hint_text("Enter an address"),
+                                    .hint_text(text.address_hint),
                             );
-                            if focus_address {
+                            field.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::TextInput,
+                                    true,
+                                    text.address_field,
+                                )
+                            });
+                            if focus_requested {
                                 field.request_focus();
                                 if let Some(mut state) = TextEdit::load_state(ui.ctx(), address_id)
                                 {
@@ -185,15 +458,37 @@ impl Chrome {
                             }
                             if field.changed() {
                                 *error = None;
+                                if !*address_composing {
+                                    suggestions.update(
+                                        address,
+                                        state.profile,
+                                        preferences
+                                            .search_suggestions
+                                            .then_some(preferences.search_engine),
+                                    );
+                                }
+                                chosen_suggestion = None;
                             }
+                            chosen_suggestion =
+                                suggestions.popup(&field, text).or(chosen_suggestion.take());
                             submit |= field.lost_focus()
                                 && ui.input(|input| input.key_pressed(Key::Enter));
-                            *address_focused = field.has_focus() || focus_address;
+                            *address_focused = field.has_focus() || focus_requested;
+                            if !*address_focused {
+                                *address_composing = false;
+                                suggestions.clear();
+                            }
                         });
                     });
 
-                    if submit {
-                        match address::parse(address) {
+                    if submit || chosen_suggestion.is_some() {
+                        suggestions.clear();
+                        let engine = preferences.search_engine;
+                        let target = match chosen_suggestion {
+                            Some(suggestion) => Ok(suggestion.destination(engine)),
+                            None => address::resolve_input(address, engine),
+                        };
+                        match target {
                             Ok(url) => {
                                 ui.memory_mut(|memory| memory.surrender_focus(address_id));
                                 *address_focused = false;
@@ -204,32 +499,36 @@ impl Chrome {
                         }
                     }
                     if let Some(invalid) = error.as_ref() {
-                        ui.colored_label(ui.visuals().error_fg_color, invalid.to_string());
+                        let message = match invalid {
+                            address::AddressError::Invalid => text.invalid_address,
+                            address::AddressError::Unsupported => text.unsupported_address,
+                        };
+                        ui.colored_label(ui.visuals().error_fg_color, message);
                     } else if state.profile_error {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            "Could not save profile data.",
-                        );
+                        ui.colored_label(ui.visuals().error_fg_color, text.profile_error);
                     } else {
                         match tab.load_state() {
-                            LoadState::Loading => {
-                                ui.label("Loading…");
-                            }
                             LoadState::Stopped => {
-                                ui.label("Navigation stopped.");
+                                ui.label(text.stopped);
                             }
                             LoadState::Failed => {
-                                ui.colored_label(
-                                    ui.visuals().error_fg_color,
-                                    "The page stopped responding.",
-                                );
+                                ui.colored_label(ui.visuals().error_fg_color, text.page_failed);
                             }
-                            LoadState::Idle => (),
+                            LoadState::Idle | LoadState::Loading => (),
                         }
                     }
+                    let (line, _) = ui
+                        .allocate_exact_size(vec2(ui.available_width(), 2.0), egui::Sense::hover());
+                    if tab.load_state() == LoadState::Loading {
+                        ui.painter()
+                            .rect_filled(line, 1.0, ui.visuals().selection.stroke.color);
+                    }
                 });
+            library.show(root, state.profile, &mut command, text);
             page = root.available_rect_before_wrap();
-            if let Some(render) = rendering.as_ref() {
+            if tab.url == "about:blank" && tab.requested_url().is_none() {
+                new_tab_page(root, page, library, &mut focus_requested, text);
+            } else if let Some(render) = rendering.as_ref() {
                 // The Servo callback takes physical coordinates measured from the bottom.
                 root.painter().add(egui::PaintCallback {
                     rect: page,
@@ -248,11 +547,40 @@ impl Chrome {
                     })),
                 });
             }
+            if *about_open {
+                *about_open = !about_dialog(root.ctx(), text);
+            }
+            if *settings_open {
+                *settings_open =
+                    !settings_dialog::show(root.ctx(), text, &mut next_preferences, settings_issue);
+            }
         });
+        if next_preferences != preferences {
+            if next_preferences.search_suggestions != preferences.search_suggestions {
+                self.suggestions.clear();
+            }
+            self.settings.update(next_preferences);
+            if next_preferences.theme != preferences.theme {
+                set_theme(
+                    &self.gui.egui_ctx,
+                    next_preferences.theme,
+                    self.system_theme,
+                );
+            }
+            if next_preferences.language != preferences.language {
+                text::configure_fonts(&self.gui.egui_ctx, next_preferences.language);
+            }
+            window.request_redraw();
+        }
+        self.focus_address_next = focus_requested && !self.address_focused;
         ChromeOutput {
             page,
             command,
-            address_focused: self.address_focused,
+            keyboard_in_chrome: self.address_focused
+                || self.about_open
+                || self.settings_open
+                || self.library.confirming_clear()
+                || self.gui.egui_ctx.egui_wants_keyboard_input(),
         }
     }
 
@@ -265,122 +593,268 @@ impl Chrome {
     }
 }
 
-fn tab_strip(root: &mut egui::Ui, state: &ChromeState<'_>, command: &mut Option<Command>) {
+fn numbered_tab_shortcut(input: &mut egui::InputState) -> Option<usize> {
+    const KEYS: [Key; 9] = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+
+    let mut selected = None;
+    input.events.retain(|event| {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+            && modifiers.matches_exact(Modifiers::CTRL)
+            && !modifiers.mac_cmd
+            && let Some(index) = KEYS.iter().position(|digit| digit == key)
+        {
+            selected = Some(index);
+            false
+        } else {
+            true
+        }
+    });
+    selected
+}
+
+fn tab_strip(
+    root: &mut egui::Ui,
+    state: &ChromeState<'_>,
+    reveal_tab: bool,
+    command: &mut Option<Command>,
+    text: &Text,
+) {
+    const TAB_GAP: f32 = 4.0;
+    const MIN_TAB_WIDTH: f32 = 104.0;
+    const MAX_TAB_WIDTH: f32 = 162.0;
+
     Panel::top("tabs")
         .frame(
             Frame::new()
                 .fill(root.visuals().panel_fill)
-                .inner_margin(6.0),
+                .inner_margin(Margin::symmetric(9, 5)),
         )
         .show(root, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("New tab").on_hover_text("Ctrl+T").clicked() {
-                    *command = Some(Command::NewTab);
-                }
-                ui.menu_button("Library", |ui| library_menu(ui, state, command));
-                egui::ScrollArea::horizontal()
-                    .id_salt("tab-strip")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for view in state.tabs {
-                                let tab = view.state();
-                                let title = tab
-                                    .title
-                                    .as_deref()
-                                    .filter(|title| !title.is_empty())
-                                    .unwrap_or_else(|| {
-                                        if tab.url == "about:blank" {
-                                            "New tab"
-                                        } else {
-                                            tab.url.as_str()
-                                        }
-                                    });
-                                let end = title
-                                    .char_indices()
-                                    .nth(28)
-                                    .map_or(title.len(), |(offset, _)| offset);
-                                ui.push_id(tab.id.0, |ui| {
-                                    if ui
-                                        .add(Button::selectable(
-                                            tab.id == state.active.id,
-                                            &title[..end],
-                                        ))
-                                        .on_hover_ui(|ui| {
-                                            ui.label(title);
-                                        })
-                                        .clicked()
-                                    {
-                                        *command = Some(Command::SelectTab(tab.id));
-                                    }
-                                    if ui
-                                        .small_button("Close")
-                                        .on_hover_ui(|ui| {
-                                            ui.label(format!("Close {title}"));
-                                        })
-                                        .clicked()
-                                    {
-                                        *command = Some(Command::CloseTab(tab.id));
-                                    }
-                                });
+            let tab_count = state.tabs.len().max(1) as f32;
+            let tab_width = ((ui.available_width() - icons::BUTTON_WIDTH) / tab_count - TAB_GAP)
+                .floor()
+                .clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH);
+            egui::ScrollArea::horizontal()
+                .id_salt("tab-strip")
+                .animated(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = TAB_GAP;
+                        let mut selected_rect = None;
+                        let mut last_rect = Rect::NOTHING;
+                        for view in state.tabs {
+                            let tab = view.state();
+                            let selected = tab.id == state.active.id;
+                            last_rect = ui
+                                .push_id(tab.id.0, |ui| {
+                                    show_tab(ui, &tab, tab_width, selected, command, text)
+                                })
+                                .inner;
+                            if selected {
+                                selected_rect = Some(last_rect);
                             }
-                        });
+                        }
+                        let add = icons::button(ui, Icon::Add, text.new_tab_tooltip, true, false);
+                        if add.clicked() {
+                            *command = Some(Command::NewTab);
+                        }
+                        if reveal_tab && let Some(selected) = selected_rect {
+                            if selected == last_rect {
+                                ui.scroll_to_rect(selected.union(add.rect), Some(Align::Max));
+                            } else {
+                                ui.scroll_to_rect(selected, Some(Align::Center));
+                            }
+                        }
                     });
-            });
+                });
         });
 }
 
-fn library_menu(ui: &mut egui::Ui, state: &ChromeState<'_>, command: &mut Option<Command>) {
-    let profile = state.profile;
-    ui.label(if profile.is_persistent() {
-        "Saved profile"
+fn tab_title<'a>(tab: &'a Tab, text: &Text) -> &'a str {
+    if tab.url == "about:blank" {
+        text.new_tab
     } else {
-        "Temporary session"
-    });
-    let url = &state.active.url;
-    let can_bookmark = Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
-    let label = if profile.bookmarked(url) {
-        "Remove bookmark"
-    } else {
-        "Bookmark this page"
-    };
-    if ui.add_enabled(can_bookmark, Button::new(label)).clicked() {
-        *command = Some(Command::ToggleBookmark);
-        ui.close();
+        tab.title
+            .as_deref()
+            .filter(|title| !title.is_empty())
+            .unwrap_or(&tab.url)
     }
-    ui.add_enabled_ui(!profile.history().is_empty(), |ui| {
-        ui.menu_button("Clear history…", |ui| {
-            ui.label("Remove all entries from this profile’s History list?");
-            if ui.button("Clear history").clicked() {
-                *command = Some(Command::ClearHistory);
-                ui.close();
-            }
-        });
-    });
-    egui::ScrollArea::vertical()
-        .max_height(320.0)
-        .show(ui, |ui| {
-            library_section(ui, "Bookmarks", profile.bookmarks(), command);
-            library_section(ui, "History", profile.history(), command);
-        });
 }
 
-fn library_section(
+fn show_tab(
     ui: &mut egui::Ui,
-    heading: &str,
-    pages: &[SavedPage],
+    tab: &Tab,
+    width: f32,
+    selected: bool,
     command: &mut Option<Command>,
-) {
-    ui.separator();
-    ui.heading(heading);
-    if pages.is_empty() {
-        ui.label("None yet");
-    }
-    for page in pages {
-        if ui.button(page.label()).on_hover_text(&page.url).clicked() {
-            if let Ok(address) = address::parse(&page.url) {
-                *command = Some(Command::Navigate(address));
+    text: &Text,
+) -> Rect {
+    const TRAILING_PADDING: i8 = 4;
+
+    let title = tab_title(tab, text);
+    let fill = if selected {
+        ui.visuals().selection.bg_fill
+    } else {
+        ui.visuals().window_fill
+    };
+    Frame::new()
+        .fill(fill)
+        .corner_radius(6)
+        .inner_margin(Margin {
+            right: TRAILING_PADDING,
+            ..Margin::ZERO
+        })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let label = ui
+                .add_sized(
+                    vec2(
+                        width - icons::BUTTON_WIDTH - f32::from(TRAILING_PADDING),
+                        28.0,
+                    ),
+                    Button::selectable(selected, (title, egui::Atom::grow()))
+                        .truncate()
+                        .fill(Color32::TRANSPARENT)
+                        .frame_when_inactive(false),
+                )
+                .on_hover_text(title);
+            let close = icons::button(ui, Icon::Close, text.close_tab, true, false);
+            if close.clicked() || label.middle_clicked() || close.middle_clicked() {
+                *command = Some(Command::CloseTab(tab.id));
+            } else if label.clicked() {
+                *command = Some(Command::SelectTab(tab.id));
             }
-            ui.close();
-        }
-    }
+        })
+        .response
+        .rect
+}
+
+fn new_tab_page(
+    root: &mut egui::Ui,
+    page: Rect,
+    library: &mut Library,
+    focus_address: &mut bool,
+    text: &Text,
+) {
+    root.painter()
+        .rect_filled(page, 0.0, root.visuals().window_fill);
+    root.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(page)
+            .layout(Layout::top_down(Align::Center)),
+        |ui| {
+            ui.set_clip_rect(page);
+            ui.add_space((page.height() * 0.30).clamp(20.0, 152.0));
+            ui.label(RichText::new("SaoLa").size(38.0).strong());
+            ui.add_space(10.0);
+            if ui
+                .button(text.address_hint)
+                .on_hover_text("Ctrl+L")
+                .clicked()
+            {
+                *focus_address = true;
+            }
+            ui.add_space(8.0);
+            let (shortcuts, _) = ui.allocate_exact_size(vec2(150.0, 28.0), egui::Sense::hover());
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(shortcuts)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    if ui.button(text.bookmarks).clicked() {
+                        library.open(LibrarySection::Bookmarks);
+                    }
+                    if ui.button(text.history).clicked() {
+                        library.open(LibrarySection::History);
+                    }
+                },
+            );
+        },
+    );
+}
+
+fn about_dialog(context: &egui::Context, text: &Text) -> bool {
+    let modal = egui::Modal::new(Id::unique("about-saola")).show(context, |ui| {
+        ui.set_width(260.0);
+        ui.heading(text.about);
+        ui.add_space(6.0);
+        ui.label(format!("{} {}", text.version, env!("CARGO_PKG_VERSION")));
+        let revision = include_str!("../../servo-revision.txt").trim();
+        ui.label(format!("Servo {}", &revision[..12]))
+            .on_hover_text(revision);
+        ui.add_space(16.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.button(text.close).clicked()
+        })
+        .inner
+    });
+    modal.inner || modal.should_close()
+}
+
+fn set_theme(context: &egui::Context, mode: ThemeMode, system: Theme) {
+    context.set_theme(match mode {
+        ThemeMode::System if system == Theme::Dark => egui::Theme::Dark,
+        ThemeMode::Dark => egui::Theme::Dark,
+        ThemeMode::Light | ThemeMode::System => egui::Theme::Light,
+    });
+}
+
+fn chrome_visuals(dark: bool) -> Visuals {
+    let mut visuals = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+    let (toolbar, tabs, field, ink, outline, selected, accent) = if dark {
+        (
+            (30, 37, 39),
+            (22, 29, 31),
+            (19, 25, 27),
+            (228, 237, 236),
+            (65, 78, 80),
+            (36, 77, 69),
+            (124, 219, 196),
+        )
+    } else {
+        (
+            (250, 252, 251),
+            (230, 237, 235),
+            (242, 246, 245),
+            (27, 42, 42),
+            (184, 198, 194),
+            (207, 231, 223),
+            (30, 106, 90),
+        )
+    };
+    let color = |(r, g, b)| Color32::from_rgb(r, g, b);
+    visuals.window_fill = color(toolbar);
+    visuals.panel_fill = color(tabs);
+    visuals.extreme_bg_color = color(field);
+    visuals.override_text_color = Some(color(ink));
+    visuals.window_stroke = Stroke::new(1.0, color(outline));
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, color(outline));
+    visuals.widgets.inactive.fg_stroke.color = color(ink);
+    visuals.widgets.inactive.weak_bg_fill = color(tabs);
+    visuals.widgets.hovered.weak_bg_fill = color(selected);
+    visuals.widgets.hovered.bg_stroke.color = color(outline);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, color(accent));
+    visuals.widgets.active.weak_bg_fill = color(selected);
+    visuals.selection.bg_fill = color(selected);
+    visuals.selection.stroke = Stroke::new(1.5, color(accent));
+    visuals
 }

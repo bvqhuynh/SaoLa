@@ -20,9 +20,10 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::address;
-use crate::chrome::{Chrome, ChromeState, Command};
+use crate::chrome::{Chrome, ChromeOutput, ChromeState, Command, PageZoom};
 use crate::input::PageInput;
 use crate::profile::{Profile, SavedPage};
+use crate::settings::Settings;
 
 #[cfg(all(test, target_os = "windows"))]
 mod navigation_test;
@@ -69,6 +70,7 @@ pub(crate) enum BrowserEvent {
     ServoWake,
     RedrawAt(Instant),
     TabClosed(TabId),
+    SearchSuggestions { id: u64, entries: Vec<String> },
     CaptureFinished(Result<(), String>),
 }
 
@@ -131,6 +133,13 @@ impl ApplicationHandler<BrowserEvent> for Browser {
             BrowserEvent::TabClosed(id) => {
                 if let Some(session) = &mut self.session {
                     session.execute(Command::CloseTab(id));
+                }
+            }
+            BrowserEvent::SearchSuggestions { id, entries } => {
+                if let Some(session) = &mut self.session
+                    && session.chrome.receive_suggestions(id, entries)
+                {
+                    session.window.request_redraw();
                 }
             }
             BrowserEvent::CaptureFinished(result) => {
@@ -271,7 +280,8 @@ impl Session {
         servo.setup_logging();
 
         let page_surface = Rc::new(surface.offscreen_context(window.inner_size()));
-        let chrome = Chrome::new(event_loop, &window, &surface, proxy.clone());
+        let settings = Settings::open(profile.settings_path());
+        let chrome = Chrome::new(event_loop, &window, &surface, proxy.clone(), settings);
         let mut session = Self {
             tabs: Vec::new(),
             servo,
@@ -289,7 +299,11 @@ impl Session {
             dismissed_file_picker: Rc::new(Cell::new(false)),
             proxy,
         };
+        let focus_initial_address = url.as_str() == "about:blank" && capture.is_none();
         session.open_tab(url, capture);
+        if focus_initial_address {
+            session.chrome.focus_address();
+        }
         Ok(session)
     }
 
@@ -297,25 +311,9 @@ impl Session {
         self.surface
             .make_current()
             .map_err(|error| format!("could not activate the rendering context: {error:?}"))?;
-        let active = &self.tabs[self.selected];
-        let view = &active.view;
-        view.paint();
-        let frame = {
-            let state = active.state();
-            let profile = self.profile.borrow();
-            self.chrome.frame(
-                &self.window,
-                &self.page_surface,
-                ChromeState {
-                    active: &state,
-                    tabs: &self.tabs,
-                    profile: &profile,
-                    profile_error: self.profile_error.get(),
-                    can_go_back: view.can_go_back(),
-                    can_go_forward: view.can_go_forward(),
-                },
-            )
-        };
+        self.tabs[self.selected].view.paint();
+        let frame = self.chrome_frame();
+        let view = &self.tabs[self.selected].view;
         self.surface.prepare_for_rendering();
         self.chrome.paint(&self.window);
         self.surface.present();
@@ -326,11 +324,28 @@ impl Session {
         if self.page_surface.size() != size {
             view.resize(size);
         }
-        view.set_focused(self.window.has_focus() && !frame.address_focused);
+        view.set_focused(self.window.has_focus() && !frame.keyboard_in_chrome);
         if let Some(command) = frame.command {
             self.execute(command);
         }
         Ok(())
+    }
+
+    fn chrome_frame(&mut self) -> ChromeOutput {
+        let active = &self.tabs[self.selected];
+        self.chrome.frame(
+            &self.window,
+            &self.page_surface,
+            ChromeState {
+                active: &active.state(),
+                tabs: &self.tabs,
+                profile: &self.profile.borrow(),
+                profile_error: self.profile_error.get(),
+                can_go_back: active.view.can_go_back(),
+                can_go_forward: active.view.can_go_forward(),
+                page_zoom: PageZoom::percent(active.view.page_zoom()),
+            },
+        )
     }
 
     fn execute(&mut self, command: Command) {
@@ -352,13 +367,30 @@ impl Session {
                 active.state.borrow_mut().start_load();
                 active.view.reload();
             }
-            Command::NewTab => self.open_tab(blank_address(), None),
+            Command::NewTab => {
+                self.open_tab(blank_address(), None);
+                self.chrome.focus_address();
+            }
             Command::SelectTab(id) => {
                 if let Some(index) = self.index_of(id) {
                     self.select_tab(index);
                 }
             }
+            Command::CycleTab { backward } if self.tabs.len() > 1 => {
+                let index = if backward {
+                    self.selected.checked_sub(1).unwrap_or(self.tabs.len() - 1)
+                } else {
+                    (self.selected + 1) % self.tabs.len()
+                };
+                self.select_tab(index);
+            }
             Command::CloseTab(id) => self.close_tab(id),
+            Command::ChangePageZoom(zoom) => {
+                let current = PageZoom::percent(active.view.page_zoom());
+                active
+                    .view
+                    .set_page_zoom(f32::from(zoom.target(current)) / 100.0);
+            }
             Command::ToggleBookmark => {
                 if let Some(page) = saved_page(&active.view) {
                     self.profile_error

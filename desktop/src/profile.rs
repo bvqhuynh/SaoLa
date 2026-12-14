@@ -23,6 +23,12 @@ impl SavedPage {
             .filter(|title| !title.is_empty())
             .unwrap_or(&self.url)
     }
+
+    pub fn matches_query(&self, lowercase_query: &str) -> bool {
+        lowercase_query.is_empty()
+            || self.label().to_lowercase().contains(lowercase_query)
+            || self.url.to_lowercase().contains(lowercase_query)
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -80,6 +86,10 @@ impl Profile {
 
     pub fn cache_directory(&self) -> Option<PathBuf> {
         self.directory("cache")
+    }
+
+    pub fn settings_path(&self) -> Option<PathBuf> {
+        self.directory("settings.json")
     }
 
     pub fn is_persistent(&self) -> bool {
