@@ -2,6 +2,8 @@ use std::fmt;
 
 use url::{ParseError, Url};
 
+use crate::settings::SearchEngine;
+
 #[derive(Debug)]
 pub enum AddressError {
     Invalid,
@@ -51,6 +53,32 @@ pub fn parse(text: &str) -> Result<Url, AddressError> {
         .ok_or(AddressError::Unsupported)
 }
 
+pub fn resolve_input(text: &str, engine: SearchEngine) -> Result<Url, AddressError> {
+    match search_terms(text) {
+        Some(query) => Ok(search_url(query, engine)),
+        None => parse(text),
+    }
+}
+
+pub fn search_terms(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let looks_like_address = text.is_empty()
+        || first.starts_with(['/', '\\', '?', '#', '['])
+        || first.contains("://")
+        || Url::parse(first).is_ok()
+        || text == first
+            && (first.eq_ignore_ascii_case("localhost")
+                || first.contains(['.', '/', '\\', ':', '@']));
+    (!looks_like_address).then_some(text)
+}
+
+pub fn search_url(text: &str, engine: SearchEngine) -> Url {
+    let mut url = Url::parse(engine.endpoint()).expect("search engine endpoints are valid URLs");
+    url.query_pairs_mut().append_pair("q", text);
+    url
+}
+
 fn scheme_is_host_and_port(text: &str) -> bool {
     text.split_once(':').is_some_and(|(host, rest)| {
         (host == "localhost" || host.contains('.'))
@@ -89,6 +117,55 @@ mod tests {
             "",
         ] {
             assert!(parse(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn address_bar_search_encodes_queries_for_the_selected_engine() {
+        let query = "C++ và Rust & Servo?";
+        for (engine, host, path) in [
+            (SearchEngine::default(), "duckduckgo.com", "/"),
+            (SearchEngine::Google, "www.google.com", "/search"),
+            (SearchEngine::Bing, "www.bing.com", "/search"),
+        ] {
+            let url = resolve_input(query, engine).unwrap();
+            assert_eq!(url.scheme(), "https");
+            assert_eq!(url.host_str(), Some(host));
+            assert_eq!(url.path(), path);
+            assert_eq!(
+                url.query_pairs().collect::<Vec<_>>(),
+                [("q".into(), query.into())]
+            );
+        }
+        assert_eq!(
+            resolve_input("servo", SearchEngine::default())
+                .unwrap()
+                .host_str(),
+            Some("duckduckgo.com")
+        );
+    }
+
+    #[test]
+    fn address_bar_keeps_direct_navigation_and_rejects_unsafe_input() {
+        let engine = SearchEngine::Bing;
+        for input in [
+            "about:blank",
+            "example.com/path",
+            "localhost",
+            "localhost:8080",
+            "https://example.com/?q=hello",
+        ] {
+            assert_eq!(resolve_input(input, engine).unwrap(), parse(input).unwrap());
+        }
+        for input in [
+            " ",
+            "http://",
+            "file:///secret",
+            "javascript: alert(1)",
+            "https://user:secret@example.com/",
+            "user:secret@example.com",
+        ] {
+            assert!(resolve_input(input, engine).is_err(), "{input}");
         }
     }
 

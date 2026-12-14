@@ -2,7 +2,7 @@
 
 A native desktop browser project written in Rust and powered by Servo. Windows x64 is the first target.
 
-The desktop package opens a native window with tabs, navigation, history, and bookmarks. It renders pages through the pinned Servo checkout and starts with a temporary profile by default. The Rust workspace also provides a CLI scaffold. [Project status](docs/STATUS.md)
+The Windows x64 desktop alpha opens a native window with a new-tab page, navigation controls, and a Library for history and bookmarks. It renders pages through the pinned Servo checkout and starts with a temporary profile by default. The Rust workspace also provides a CLI scaffold. [Project status](docs/STATUS.md)
 
 ## Get started
 

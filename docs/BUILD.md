@@ -98,7 +98,21 @@ $profileDirectory = Join-Path (Get-Location).Path '.saola/profile'
 .\scripts\desktop.ps1 run -Arguments @('--', '--profile', $profileDirectory)
 ```
 
-Use **New tab** or `Ctrl+T` to open another tab and `Ctrl+W` to close the selected tab. Open **Library** to save the current page or revisit a bookmark or history entry. Choose **Clear history…** and confirm to empty the active profile's History list. Bookmarks, tab navigation, cookies, and site data are managed separately.
+Open another tab with **… → New tab**, **+** after the last tab, or `Ctrl+T`. Click **×** inside a tab to close it, or press `Ctrl+W` to close the selected tab. Tabs get narrower as you open more. The strip scrolls horizontally once the tabs and **+** button exceed the window width at the minimum tab size. Use `Ctrl+L` to focus the address field, `Alt+Left` and `Alt+Right` to traverse tab history, and `F5` to reload.
+
+Press `Ctrl+1` through `Ctrl+9` to select the tab at that position from left to right. If that position is empty, the current tab stays selected. Press `Ctrl+Tab` to move to the next tab and `Ctrl+Shift+Tab` to move to the previous tab. Both cycling shortcuts wrap at the ends of the strip.
+
+Use **Page zoom** in the toolbar menu to adjust the active tab from 50% to 300%. Click the displayed percentage to return to 100%. The shortcuts are `Ctrl++` or `Ctrl+=` to zoom in, `Ctrl+-` to zoom out, and `Ctrl+0` to reset. Each tab keeps its own zoom during the session.
+
+Choose **… → History**, **… → Bookmarks**, or the **Library** button to browse and filter saved pages. `Ctrl+H` opens History directly. The toolbar bookmark button and `Ctrl+D` toggle the current page's bookmark. Choose **History → Clear history…** and confirm to empty the active profile's History list. Bookmarks, tab navigation, cookies, and site data are managed separately. The toolbar menu opens **About SaoLa** for version information.
+
+Choose **… → Settings** to change the interface theme, language, or default search engine. Changes take effect immediately. The defaults are the system theme, English, and DuckDuckGo. Enter a web address to navigate directly or submit search terms to the selected engine. Google and Bing are also available.
+
+The address bar matches titles and URLs from the current profile. Bookmarks appear first, followed by recent history, with one entry per URL. Use Up and Down to highlight an entry, Enter or a click to open it, or Escape to dismiss the list. Matching bookmarks and visits are available with search engine suggestions turned off.
+
+**Show search suggestions** sits below the search engine choices in Settings and is on by default. When enabled, the selected engine can fill remaining slots after a short typing pause. Enter searches for the selected search suggestion or for the text you typed when no entry is selected.
+
+On Windows, a default session saves these preferences to `%LOCALAPPDATA%\SaoLa\settings.json` when the local app data directory is available. A session started with `--profile` saves its own `settings.json` in that profile. The default browsing history and bookmarks still use a temporary profile.
 
 ## Stage a local Windows x64 build
 
@@ -108,9 +122,9 @@ From the SaoLa root, run the staging action after completing the native prerequi
 .\scripts\desktop.ps1 stage
 ```
 
-The action builds the browser, copies the executable and the runtime DLLs selected by Servo, and runs the HTML, TLS, attachment, and profile-recovery smoke checks from the staged directory. Those checks run with Windows system paths and the staged DLLs. On success the command prints the new directory under `.saola/stage`. Open `saola-desktop.exe` there. Keep the executable and DLLs together. `manifest.json` records the Servo revision, patch hash, and the SHA-256 of each staged file.
+The action builds the browser, copies the executable and the runtime DLLs selected by Servo, and runs the HTML, TLS, attachment, and profile-recovery smoke checks from the staged directory. Those checks run with Windows system paths and the staged DLLs. On success the command prints the new directory under `.saola/stage`. Open `saola-desktop.exe` there. Keep the executable and DLLs together. `manifest.json` records the version verified by `saola-desktop.exe --version`, the Servo revision, the patch hash, and the SHA-256 of each staged file.
 
-The staged build is for local development and testing on Windows x64. Public packaging still requires a complete third-party notice and dependency review, licensing, and artifact signing.
+The staged build is for local development and testing on Windows x64. It includes the SIL Open Font License for the [bundled Noto Sans font](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notosans). Public packaging still requires a complete third-party notice and dependency review, licensing, and artifact signing.
 
 ## Verify the desktop build
 

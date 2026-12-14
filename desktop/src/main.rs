@@ -4,6 +4,8 @@ mod address;
 mod chrome;
 mod input;
 mod profile;
+mod settings;
+mod suggestions;
 mod window;
 
 use std::env;
@@ -29,7 +31,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 ));
             }
             Some("--help") => {
-                println!("Usage: saola-desktop [--profile DIRECTORY] [--capture PATH.png] [URL]");
+                println!(
+                    "Usage: saola-desktop [--profile DIRECTORY] [--capture PATH.png] [URL]\n       saola-desktop --version"
+                );
+                return Ok(());
+            }
+            Some("--version") => {
+                println!("SaoLa {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             Some(flag) if flag.starts_with("--") => {

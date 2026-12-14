@@ -183,10 +183,46 @@ fn is_browser_shortcut(event: &KeyEvent, mods: ModifiersState) -> bool {
         mods.control_key()
     };
     matches!(event.physical_key, PhysicalKey::Code(KeyCode::F5))
+        || mods.alt_key()
+            && matches!(
+                event.physical_key,
+                PhysicalKey::Code(KeyCode::ArrowLeft | KeyCode::ArrowRight)
+            )
+        || mods.control_key()
+            && !mods.alt_key()
+            && event.physical_key == PhysicalKey::Code(KeyCode::Tab)
+        || mods.control_key()
+            && !mods.shift_key()
+            && !mods.alt_key()
+            && !mods.super_key()
+            && matches!(
+                event.logical_key.as_ref(),
+                WindowKey::Character("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+            )
+        || command
+            && !mods.alt_key()
+            && matches!(
+                event.physical_key,
+                PhysicalKey::Code(
+                    KeyCode::Equal
+                        | KeyCode::Minus
+                        | KeyCode::Digit0
+                        | KeyCode::NumpadAdd
+                        | KeyCode::NumpadSubtract
+                        | KeyCode::Numpad0
+                )
+            )
         || command
             && matches!(
                 event.physical_key,
-                PhysicalKey::Code(KeyCode::KeyL | KeyCode::KeyR | KeyCode::KeyT | KeyCode::KeyW)
+                PhysicalKey::Code(
+                    KeyCode::KeyD
+                        | KeyCode::KeyH
+                        | KeyCode::KeyL
+                        | KeyCode::KeyR
+                        | KeyCode::KeyT
+                        | KeyCode::KeyW
+                )
             )
 }
 

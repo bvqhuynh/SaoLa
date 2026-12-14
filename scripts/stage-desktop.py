@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVO = ROOT / "vendor" / "servo"
@@ -82,12 +83,18 @@ def main() -> None:
             shutil.copyfile(target / name, folder / name)
         for name, source in SERVO_NOTICES.items():
             shutil.copyfile(SERVO / source, folder / name)
+        shutil.copyfile(ROOT / "desktop/assets/fonts/NotoSans-OFL.txt", folder / "NotoSans-OFL.txt")
 
         smoke_isolated_runtime(folder, work)
+        version = tomllib.loads((ROOT / "desktop" / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+        reported = subprocess.check_output([folder / "saola-desktop.exe", "--version"], cwd=folder, text=True)
+        if reported.strip() != f"SaoLa {version}":
+            raise ValueError("The staged executable version does not match Cargo.toml")
         patch = ROOT / "patches" / "servo" / "attachment-navigation.patch"
         manifest = {
             "purpose": "local development and testing",
             "target": "x86_64-pc-windows-msvc",
+            "version": version,
             "servo_revision": (ROOT / "servo-revision.txt").read_text().strip(),
             "servo_patch_sha256": sha256(patch),
             "files": {file.name: sha256(file) for file in sorted(folder.iterdir())},
