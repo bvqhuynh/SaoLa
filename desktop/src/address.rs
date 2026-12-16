@@ -22,11 +22,18 @@ impl fmt::Display for AddressError {
 impl std::error::Error for AddressError {}
 
 pub fn is_address(url: &Url) -> bool {
-    url.as_str() == "about:blank"
-        || matches!(url.scheme(), "http" | "https")
-            && url.host().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
+    url.as_str() == "about:blank" || is_web_address(url)
+}
+
+pub fn is_web_address(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+pub fn web_address(text: &str) -> Option<Url> {
+    Url::parse(text).ok().filter(is_web_address)
 }
 
 pub fn allows_page_navigation(url: &Url) -> bool {

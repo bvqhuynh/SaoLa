@@ -16,7 +16,7 @@ use winit::window::{Theme, Window};
 
 use crate::address;
 use crate::profile::Profile;
-use crate::settings::{Settings, ThemeMode};
+use crate::settings::{Settings, SettingsIssue, ThemeMode};
 use crate::window::{BrowserEvent, TabView};
 
 mod icons;
@@ -34,7 +34,10 @@ use suggestion_list::SuggestionList;
 use text::Text;
 
 const NEW_TAB_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
+const REOPEN_TAB_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
 const HISTORY_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::H);
+const SITE_INFORMATION: &str = "site-information";
 
 pub enum Command {
     Navigate(Url),
@@ -42,18 +45,22 @@ pub enum Command {
     Forward,
     Reload,
     NewTab,
+    DuplicateTab(TabId),
+    ReopenClosedTab,
     SelectTab(TabId),
     CycleTab { backward: bool },
     CloseTab(TabId),
     ChangePageZoom(PageZoom),
     ToggleBookmark,
     ClearHistory,
+    RemoveHistoryEntry(String),
 }
 
 pub struct ChromeOutput {
     pub page: Rect,
     pub command: Option<Command>,
     pub keyboard_in_chrome: bool,
+    pub record_history: bool,
 }
 
 pub struct ChromeState<'a> {
@@ -63,6 +70,9 @@ pub struct ChromeState<'a> {
     pub profile_error: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub can_reopen_tab: bool,
+    pub certificate_sha256: Option<[u8; 32]>,
+    pub blocked_mixed_content: bool,
     pub page_zoom: u16,
 }
 
@@ -194,6 +204,26 @@ impl Chrome {
     }
 
     #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn test_capture_clipboard(&self) -> std::sync::mpsc::Receiver<String> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.gui.egui_ctx.on_end_pass(
+            "capture clipboard",
+            Arc::new(move |context| {
+                context.output_mut(|output| {
+                    output.commands.retain(|command| {
+                        if let egui::OutputCommand::CopyText(text) = command {
+                            let _ = sender.send(text.clone());
+                            return false;
+                        }
+                        true
+                    });
+                });
+            }),
+        );
+        receiver
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
     #[track_caller]
     pub(crate) fn test_suggestion_generation(&self) -> u64 {
         self.suggestions.test_generation().unwrap_or_else(|| {
@@ -217,6 +247,11 @@ impl Chrome {
     #[cfg(all(test, target_os = "windows"))]
     pub(crate) fn test_settings_open(&self) -> bool {
         self.settings_open
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn test_site_information_open(&self) -> bool {
+        egui::Popup::is_id_open(&self.gui.egui_ctx, Id::unique(SITE_INFORMATION))
     }
 
     #[cfg(all(test, target_os = "windows"))]
@@ -253,6 +288,10 @@ impl Chrome {
             }
         }
         let reveal_tab = self.visible_tab.replace(tab.id) != Some(tab.id);
+        let web_address = address::web_address(&tab.url);
+        if reveal_tab || web_address.is_none() {
+            egui::Popup::close_id(&self.gui.egui_ctx, Id::unique(SITE_INFORMATION));
+        }
         let mut page = Rect::NOTHING;
         let mut command = None;
         let rendering = surface.render_to_parent_callback().map(Arc::new);
@@ -268,10 +307,10 @@ impl Chrome {
         let settings_issue = self.settings.issue();
         let preferences = self.settings.preferences();
         let mut next_preferences = preferences;
+        let mut retry_save = false;
         let text = text::strings(preferences.language);
         let mut focus_requested = std::mem::take(&mut self.focus_address_next);
-        let can_bookmark = Url::parse(&tab.url)
-            .is_ok_and(|url| address::is_address(&url) && matches!(url.scheme(), "http" | "https"));
+        let can_bookmark = web_address.is_some();
         let bookmarked = can_bookmark && state.profile.bookmarked(&tab.url);
 
         self.gui.run(window, |root| {
@@ -289,7 +328,9 @@ impl Chrome {
                     {
                         command = Some(Command::Reload);
                     }
-                    if input.consume_shortcut(&NEW_TAB_SHORTCUT) {
+                    if input.consume_shortcut(&REOPEN_TAB_SHORTCUT) {
+                        command = Some(Command::ReopenClosedTab);
+                    } else if input.consume_shortcut(&NEW_TAB_SHORTCUT) {
                         command = Some(Command::NewTab);
                     }
                     if input.consume_key(Modifiers::COMMAND, Key::W) {
@@ -353,9 +394,8 @@ impl Chrome {
                             command = Some(Command::Reload);
                         }
                         ui.add_space(3.0);
-                        if tab.url.starts_with("http://") {
-                            ui.label(RichText::new("HTTP").size(10.5).strong())
-                                .on_hover_text(text.http_tooltip);
+                        if let Some(address) = &web_address {
+                            site_information(ui, address, &state, text);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let menu = icons::button(ui, Icon::Menu, text.menu, true, false);
@@ -368,6 +408,18 @@ impl Chrome {
                                         .clicked()
                                     {
                                         command = Some(Command::NewTab);
+                                        ui.close();
+                                    }
+                                    let shortcut = ui.ctx().format_shortcut(&REOPEN_TAB_SHORTCUT);
+                                    if ui
+                                        .add_enabled(
+                                            state.can_reopen_tab,
+                                            Button::new(text.reopen_closed_tab)
+                                                .shortcut_text(shortcut),
+                                        )
+                                        .clicked()
+                                    {
+                                        command = Some(Command::ReopenClosedTab);
                                         ui.close();
                                     }
                                     let shortcut = ui.ctx().format_shortcut(&HISTORY_SHORTCUT);
@@ -517,6 +569,13 @@ impl Chrome {
                             LoadState::Idle | LoadState::Loading => (),
                         }
                     }
+                    if !*settings_open && matches!(settings_issue, Some(SettingsIssue::Save)) {
+                        let label = egui::RichText::new(text.unsaved_settings)
+                            .color(ui.visuals().error_fg_color);
+                        if ui.button(label).clicked() {
+                            *settings_open = true;
+                        }
+                    }
                     let (line, _) = ui
                         .allocate_exact_size(vec2(ui.available_width(), 2.0), egui::Sense::hover());
                     if tab.load_state() == LoadState::Loading {
@@ -551,11 +610,15 @@ impl Chrome {
                 *about_open = !about_dialog(root.ctx(), text);
             }
             if *settings_open {
-                *settings_open =
-                    !settings_dialog::show(root.ctx(), text, &mut next_preferences, settings_issue);
+                match settings_dialog::show(root.ctx(), text, &mut next_preferences, settings_issue)
+                {
+                    settings_dialog::Action::None => (),
+                    settings_dialog::Action::Close => *settings_open = false,
+                    settings_dialog::Action::RetrySave => retry_save = true,
+                }
             }
         });
-        if next_preferences != preferences {
+        if next_preferences != preferences || retry_save {
             if next_preferences.search_suggestions != preferences.search_suggestions {
                 self.suggestions.clear();
             }
@@ -576,6 +639,7 @@ impl Chrome {
         ChromeOutput {
             page,
             command,
+            record_history: next_preferences.record_history,
             keyboard_in_chrome: self.address_focused
                 || self.about_open
                 || self.settings_open
@@ -591,6 +655,51 @@ impl Chrome {
     pub fn destroy(&mut self) {
         self.gui.destroy();
     }
+}
+
+fn site_information(ui: &mut egui::Ui, address: &Url, state: &ChromeState<'_>, text: &Text) {
+    let (protocol, description) = if address.scheme() == "https" {
+        ("HTTPS", text.https_description)
+    } else {
+        ("HTTP", text.http_description)
+    };
+    let button = ui
+        .add(Button::new(RichText::new(protocol).size(10.5).strong()).frame_when_inactive(false))
+        .on_hover_text(text.site_information);
+    egui::Popup::menu(&button)
+        .id(Id::unique(SITE_INFORMATION))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let width = (ui.ctx().content_rect().width() - 32.0).clamp(32.0, 260.0);
+            ui.set_width(width);
+            ui.heading(text.site_information);
+            ui.label(RichText::new(address.origin().ascii_serialization()).strong())
+                .on_hover_text(address.as_str());
+            ui.label(description);
+            if state.blocked_mixed_content {
+                ui.colored_label(ui.visuals().warn_fg_color, text.blocked_mixed_content);
+            }
+            if address.scheme() == "https" {
+                ui.separator();
+                ui.strong(text.certificate_fingerprint);
+                if let Some(digest) = state.certificate_sha256 {
+                    use std::fmt::Write;
+                    let mut fingerprint = String::with_capacity(64);
+                    for byte in digest {
+                        write!(fingerprint, "{byte:02X}").unwrap();
+                    }
+                    ui.add(
+                        egui::Label::new(RichText::new(fingerprint).monospace())
+                            .wrap()
+                            .selectable(true),
+                    );
+                } else {
+                    ui.weak(text.certificate_unavailable);
+                }
+            }
+            ui.separator();
+            ui.label(text.site_permissions);
+        });
 }
 
 fn numbered_tab_shortcut(input: &mut egui::InputState) -> Option<usize> {
@@ -712,7 +821,7 @@ fn show_tab(
     } else {
         ui.visuals().window_fill
     };
-    Frame::new()
+    let response = Frame::new()
         .fill(fill)
         .corner_radius(6)
         .inner_margin(Margin {
@@ -740,8 +849,31 @@ fn show_tab(
                 *command = Some(Command::SelectTab(tab.id));
             }
         })
-        .response
-        .rect
+        .response;
+    response.container_context_menu(|ui| {
+        let address = address::web_address(&tab.url);
+        if ui
+            .add_enabled(address.is_some(), Button::new(text.duplicate_tab))
+            .clicked()
+        {
+            *command = Some(Command::DuplicateTab(tab.id));
+            ui.close();
+        }
+        if ui
+            .add_enabled(address.is_some(), Button::new(text.copy_tab_address))
+            .clicked()
+            && let Some(address) = address
+        {
+            ui.ctx().copy_text(address.into());
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(text.close_tab).clicked() {
+            *command = Some(Command::CloseTab(tab.id));
+            ui.close();
+        }
+    });
+    response.rect
 }
 
 fn new_tab_page(

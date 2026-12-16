@@ -1,4 +1,5 @@
 use std::env;
+use std::os::windows::fs::OpenOptionsExt;
 use std::rc::Weak;
 
 use saola_core::LoadState;
@@ -61,6 +62,7 @@ fn browser_lifecycle_on_loopback() -> AppResult<()> {
             language: Language::Vietnamese,
             search_engine: SearchEngine::Bing,
             search_suggestions: false,
+            record_history: false,
         },
     );
     Ok(())
@@ -92,6 +94,12 @@ enum Phase {
         previous: TabId,
         delegate: Weak<dyn WebViewDelegate>,
     },
+    ReopenedViaShortcut,
+    ReopenedViaMenu,
+    DuplicatedTab {
+        source: TabId,
+    },
+    RevisitRemovedHistory,
     VerifyNewTabs,
     FittedTabs {
         first: TabId,
@@ -103,6 +111,39 @@ enum Phase {
     ReloadAfterCrash,
     OriginChecks,
     FilePickerDismissed,
+    HistoryRecordingPaused {
+        expected_visits: usize,
+    },
+    OpenTlsFixture,
+    Certificate {
+        url: Url,
+    },
+    MixedContent {
+        url: Url,
+    },
+    InspectCertificate {
+        url: Url,
+        opened: Instant,
+    },
+    CertificateInOtherTab {
+        url: Url,
+        original: TabId,
+    },
+    CertificateCleared {
+        url: Url,
+    },
+    CertificateRestored {
+        url: Url,
+    },
+    FrameParent {
+        url: Url,
+    },
+    FrameBlocked {
+        frame: Url,
+    },
+    FrameAsDocument {
+        url: Url,
+    },
     Done,
 }
 
@@ -128,9 +169,32 @@ impl NavigationProbe {
         };
         self.phase = match self.phase {
             Phase::Start if has_loaded(&self.start) => {
+                assert!(
+                    session
+                        .active()
+                        .view
+                        .document_certificate_sha256()
+                        .is_none()
+                );
+                session.chrome.test_key(
+                    egui::Key::T,
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                );
+                session.redraw()?;
+                assert_eq!(session.tabs.len(), 1);
                 if let Some(output) = &self.screenshot {
                     save_window(session, output)?;
                 }
+                chrome_click(session, LogicalPosition::new(126.0, 59.0))?;
+                assert!(session.chrome.test_site_information_open());
+                if let Some(output) = &self.screenshot {
+                    save_window(session, &output.with_extension("site-information.png"))?;
+                }
+                session
+                    .chrome
+                    .test_key(egui::Key::Escape, egui::Modifiers::NONE);
+                session.redraw()?;
+                assert!(!session.chrome.test_site_information_open());
                 let original_width = session.page_surface.size().width;
                 let _ = session
                     .window
@@ -147,7 +211,7 @@ impl NavigationProbe {
                 if let Some(output) = &self.screenshot {
                     save_window(session, &output.with_extension("zoom-menu.png"))?;
                 }
-                chrome_click(session, LogicalPosition::new(665.0, 247.0))?;
+                chrome_click(session, LogicalPosition::new(608.0, 277.0))?;
                 assert_eq!(PageZoom::percent(session.active().view.page_zoom()), 125);
                 session
                     .chrome
@@ -209,14 +273,14 @@ impl NavigationProbe {
                 let width = session.page_surface.size().width;
                 let menu = LogicalPosition::new(676.0, 59.0);
                 chrome_click(session, menu)?;
-                chrome_click(session, LogicalPosition::new(644.0, 110.0))?;
+                chrome_click(session, LogicalPosition::new(520.0, 138.0))?;
                 assert_eq!(
                     session.chrome.test_library_section(),
                     Some(LibrarySection::History)
                 );
                 assert!(session.page_surface.size().width < width);
                 chrome_click(session, menu)?;
-                chrome_click(session, LogicalPosition::new(644.0, 130.0))?;
+                chrome_click(session, LogicalPosition::new(520.0, 162.0))?;
                 assert_eq!(
                     session.chrome.test_library_section(),
                     Some(LibrarySection::Bookmarks)
@@ -270,6 +334,25 @@ impl NavigationProbe {
                 );
                 session.redraw()?;
                 assert_eq!(session.active().state.borrow().id, new_tab_id);
+                session
+                    .chrome
+                    .on_window_event(&session.window, &WindowEvent::Focused(true));
+                chrome_click(session, LogicalPosition::new(260.0, 59.0))?;
+                session.chrome.test_text("rust web");
+                session.redraw()?;
+                assert!(!session.chrome.test_has_suggestion_request());
+                assert_eq!(
+                    submit_address(session)?.as_str(),
+                    "https://duckduckgo.com/?q=rust+web"
+                );
+                session.chrome.reset_address();
+                chrome_click(session, LogicalPosition::new(676.0, 59.0))?;
+                chrome_click(session, LogicalPosition::new(520.0, 196.0))?;
+                assert!(session.chrome.test_settings_open());
+                assert_eq!(session.chrome.test_preferences().0, Preferences::default());
+                chrome_click(session, LogicalPosition::new(205.0, 306.0))?;
+                assert!(session.chrome.test_preferences().0.search_suggestions);
+                chrome_click(session, LogicalPosition::new(60.0, 59.0))?;
                 check_search_suggestions(session, self.screenshot.as_deref())?;
                 chrome_click(session, LogicalPosition::new(260.0, 59.0))?;
                 session.chrome.test_text("fixture");
@@ -315,6 +398,7 @@ impl NavigationProbe {
                 assert_eq!(session.tabs.len(), 1);
                 assert_eq!(session.active().state.borrow().id, previous);
                 assert!(has_loaded(&self.second));
+                session.active().view.set_page_zoom(1.25);
                 let delegate = Rc::downgrade(&session.active().view.delegate());
                 session.execute(Command::CloseTab(previous));
                 Phase::ReplaceLastTab { previous, delegate }
@@ -325,11 +409,104 @@ impl NavigationProbe {
             } if delegate.upgrade().is_none() && has_loaded(&blank_address()) => {
                 assert_eq!(session.tabs.len(), 1);
                 assert_ne!(session.active().state.borrow().id, previous);
+                session.chrome.test_key(
+                    egui::Key::T,
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                );
+                session.redraw()?;
+                assert_eq!(session.tabs.len(), 2);
+                assert_eq!(session.selected, 0);
+                assert_ne!(session.active().state.borrow().id, previous);
+                assert_eq!(PageZoom::percent(session.active().view.page_zoom()), 125);
+                Phase::ReopenedViaShortcut
+            }
+            Phase::ReopenedViaShortcut if has_loaded(&self.second) => {
+                let id = session.active().state.borrow().id;
+                session.execute(Command::CloseTab(id));
                 chrome_click(session, LogicalPosition::new(676.0, 59.0))?;
                 if let Some(output) = &self.screenshot {
-                    save_window(session, &output.with_extension("menu.png"))?;
+                    save_window(session, &output.with_extension("reopen-menu.png"))?;
                 }
-                chrome_click(session, LogicalPosition::new(644.0, 87.0))?;
+                chrome_click(session, LogicalPosition::new(540.0, 114.0))?;
+                assert_eq!(session.tabs.len(), 2);
+                assert_eq!(session.selected, 0);
+                Phase::ReopenedViaMenu
+            }
+            Phase::ReopenedViaMenu if has_loaded(&self.second) => {
+                let source = session.active().state.borrow().id;
+                let blank = session.tabs[1].state.borrow().id;
+                session.execute(Command::SelectTab(blank));
+                let clipboard = session.chrome.test_capture_clipboard();
+                let tab_menu = LogicalPosition::new(40.0, 19.0);
+                chrome_click_button(session, tab_menu, MouseButton::Right)?;
+                assert_eq!(session.active().state.borrow().id, blank);
+                if let Some(output) = &self.screenshot {
+                    save_window(session, &output.with_extension("tab-menu.png"))?;
+                }
+                chrome_click(session, LogicalPosition::new(65.0, 60.0))?;
+                assert_eq!(clipboard.try_recv()?.as_str(), self.second.as_str());
+                assert_eq!(session.active().state.borrow().id, blank);
+                chrome_click_button(session, tab_menu, MouseButton::Right)?;
+                chrome_click(session, LogicalPosition::new(65.0, 34.0))?;
+                assert_eq!(session.tabs.len(), 3);
+                assert_eq!(session.selected, 1);
+                assert_eq!(session.tabs[0].state.borrow().id, source);
+                assert_ne!(session.active().state.borrow().id, source);
+                assert_eq!(session.tabs[2].state.borrow().id, blank);
+                assert_eq!(PageZoom::percent(session.active().view.page_zoom()), 125);
+                Phase::DuplicatedTab { source }
+            }
+            Phase::DuplicatedTab { source } if has_loaded(&self.second) => {
+                chrome_click_button(
+                    session,
+                    LogicalPosition::new(204.0, 19.0),
+                    MouseButton::Right,
+                )?;
+                chrome_click(session, LogicalPosition::new(234.0, 88.0))?;
+                assert_eq!(session.tabs.len(), 2);
+                assert!(session.index_of(source).is_some());
+                session.execute(Command::SelectTab(source));
+                let id = session.active().state.borrow().id;
+                session.execute(Command::CloseTab(id));
+                assert!(session.closed_tabs.iter().any(|tab| tab.url == self.second));
+                session.chrome.test_shortcut(egui::Key::H);
+                session.redraw()?;
+                assert_eq!(
+                    session.chrome.test_library_section(),
+                    Some(LibrarySection::History)
+                );
+                assert_eq!(
+                    session.profile.borrow().history()[0].url,
+                    self.second.as_str()
+                );
+                chrome_click(session, LogicalPosition::new(673.0, 276.0))?;
+                assert!(!session.profile_error.get());
+                assert!(session.closed_tabs.iter().all(|tab| tab.url != self.second));
+                assert!(session.profile.borrow().bookmarked(self.second.as_str()));
+                assert!(
+                    session
+                        .profile
+                        .borrow()
+                        .history()
+                        .iter()
+                        .all(|page| page.url != self.second.as_str())
+                );
+                session.execute(Command::Navigate(self.second.clone()));
+                Phase::RevisitRemovedHistory
+            }
+            Phase::RevisitRemovedHistory if has_loaded(&self.second) => {
+                assert!(
+                    session
+                        .profile
+                        .borrow()
+                        .history()
+                        .iter()
+                        .any(|page| page.url == self.second.as_str())
+                );
+                let id = session.active().state.borrow().id;
+                session.execute(Command::CloseTab(id));
+                chrome_click(session, LogicalPosition::new(676.0, 59.0))?;
+                chrome_click(session, LogicalPosition::new(520.0, 90.0))?;
                 assert_eq!(session.tabs.len(), 2);
                 Phase::VerifyNewTabs
             }
@@ -337,33 +514,39 @@ impl NavigationProbe {
                 let first = session.tabs[0].state.borrow().id;
                 assert_ne!(session.active().state.borrow().id, first);
                 chrome_click(session, LogicalPosition::new(676.0, 59.0))?;
-                chrome_click(session, LogicalPosition::new(644.0, 170.0))?;
+                chrome_click(session, LogicalPosition::new(520.0, 196.0))?;
                 assert!(session.chrome.test_settings_open());
-                assert_eq!(session.chrome.test_preferences().0, Preferences::default());
-                chrome_click(session, LogicalPosition::new(330.0, 165.0))?;
+                assert_eq!(
+                    session.chrome.test_preferences().0,
+                    Preferences {
+                        search_suggestions: true,
+                        ..Preferences::default()
+                    },
+                );
+                chrome_click(session, LogicalPosition::new(330.0, 148.0))?;
                 assert_eq!(session.chrome.test_preferences().1, egui::Theme::Dark);
                 session.chrome.on_window_event(
                     &session.window,
                     &WindowEvent::ThemeChanged(winit::window::Theme::Light),
                 );
                 assert_eq!(session.chrome.test_preferences().1, egui::Theme::Dark);
-                chrome_click(session, LogicalPosition::new(219.0, 165.0))?;
+                chrome_click(session, LogicalPosition::new(219.0, 148.0))?;
                 assert_eq!(session.chrome.test_preferences().0.theme, ThemeMode::System);
                 assert_eq!(session.chrome.test_preferences().1, egui::Theme::Light);
-                chrome_click(session, LogicalPosition::new(279.0, 165.0))?;
+                chrome_click(session, LogicalPosition::new(279.0, 148.0))?;
                 assert_eq!(session.chrome.test_preferences().0.theme, ThemeMode::Light);
-                chrome_click(session, LogicalPosition::new(330.0, 165.0))?;
-                chrome_click(session, LogicalPosition::new(375.0, 287.0))?;
+                chrome_click(session, LogicalPosition::new(330.0, 148.0))?;
+                chrome_click(session, LogicalPosition::new(375.0, 270.0))?;
                 assert_eq!(
                     session.chrome.test_preferences().0.search_engine,
                     SearchEngine::Bing
                 );
-                chrome_click(session, LogicalPosition::new(292.0, 226.0))?;
+                chrome_click(session, LogicalPosition::new(292.0, 209.0))?;
                 assert_eq!(
                     session.chrome.test_preferences().0.language,
                     Language::Vietnamese
                 );
-                let toggle = LogicalPosition::new(205.0, 323.0);
+                let toggle = LogicalPosition::new(205.0, 306.0);
                 for enabled in [false, true, false] {
                     chrome_click(session, toggle)?;
                     assert_eq!(
@@ -371,6 +554,37 @@ impl NavigationProbe {
                         enabled
                     );
                 }
+                assert!(!session.closed_tabs.is_empty());
+                let path = session.profile.borrow().settings_path().unwrap();
+                let saved = std::fs::read(&path)?;
+                // Allow reads and writes, but hold the old file against replacement.
+                let held = std::fs::File::options()
+                    .read(true)
+                    .share_mode(3)
+                    .open(&path)?;
+                chrome_click(session, LogicalPosition::new(205.0, 340.0))?;
+                assert!(!session.chrome.test_preferences().0.record_history);
+                assert!(!session.profile.borrow().records_history());
+                assert!(session.closed_tabs.is_empty());
+                assert_eq!(std::fs::read(&path)?, saved);
+                chrome_click(session, LogicalPosition::new(60.0, 59.0))?;
+                assert!(!session.chrome.test_settings_open());
+                chrome_click(session, LogicalPosition::new(80.0, 88.0))?;
+                assert!(session.chrome.test_settings_open());
+                let retry = LogicalPosition::new(410.0, 420.0);
+                chrome_click(session, retry)?;
+                assert_eq!(std::fs::read(&path)?, saved);
+                if let Some(output) = &self.screenshot {
+                    save_window(session, &output.with_extension("settings-save-error.png"))?;
+                }
+                drop(held);
+                chrome_click(session, retry)?;
+                assert!(session.chrome.test_settings_open());
+                let choices = session.chrome.test_preferences().0;
+                assert!(!choices.record_history && !choices.search_suggestions);
+                assert_eq!(Settings::open(Some(path)).preferences(), choices);
+                session.redraw()?;
+                session.redraw()?;
                 if let Some(output) = &self.screenshot {
                     save_window(session, &output.with_extension("settings-vi.png"))?;
                 }
@@ -512,16 +726,164 @@ impl NavigationProbe {
                         .iter()
                         .any(|page| page.url == self.second.as_str())
                 );
+                let expected_visits = session.profile.borrow().history().len();
+                let mut private_visit = self.second.clone();
+                private_visit.set_query(Some("history-paused"));
+                session.execute(Command::Navigate(private_visit));
+                Phase::HistoryRecordingPaused { expected_visits }
+            }
+            Phase::HistoryRecordingPaused { expected_visits }
+                if session.active().state().url.ends_with("?history-paused")
+                    && session.active().state().load_state() == LoadState::Idle =>
+            {
+                let history = session.profile.borrow();
+                assert_eq!(history.history().len(), expected_visits);
+                assert!(
+                    history
+                        .history()
+                        .iter()
+                        .all(|page| !page.url.ends_with("?history-paused"))
+                );
+                drop(history);
+                let id = session.active().state().id;
+                session.execute(Command::CloseTab(id));
+                assert!(session.closed_tabs.is_empty());
                 session.execute(Command::ClearHistory);
                 assert!(!session.profile_error.get());
                 assert!(session.profile.borrow().history().is_empty());
+                assert!(session.closed_tabs.is_empty());
+                if env::var_os("SAOLA_TEST_TLS_URL").is_some() {
+                    Phase::OpenTlsFixture
+                } else {
+                    Phase::Done
+                }
+            }
+            Phase::OpenTlsFixture if has_loaded(&blank_address()) => {
+                let url = Url::parse(&env::var("SAOLA_TEST_TLS_URL")?)?;
+                assert_eq!(url.scheme(), "https");
+                assert_eq!(url.host_str(), Some("127.0.0.1"));
+                session.execute(Command::Navigate(url.clone()));
+                Phase::Certificate { url }
+            }
+            Phase::Certificate { ref url } if has_loaded(url) => {
+                check_certificate(session)?;
+                assert!(!session.active().view.blocked_mixed_content());
+                chrome_click(session, LogicalPosition::new(126.0, 59.0))?;
+                assert!(session.chrome.test_site_information_open());
+                session.active().view.evaluate_javascript(
+                    "void fetch('http://mixed-content.invalid/').catch(() => {})",
+                    |_| {},
+                );
+                Phase::MixedContent { url: url.clone() }
+            }
+            Phase::MixedContent { ref url } if session.active().view.blocked_mixed_content() => {
+                check_certificate(session)?;
+                assert!(session.chrome.test_site_information_open());
+                Phase::InspectCertificate {
+                    url: url.clone(),
+                    opened: Instant::now(),
+                }
+            }
+            Phase::InspectCertificate { ref url, opened }
+                if self.screenshot.is_none() || opened.elapsed() >= Duration::from_millis(250) =>
+            {
+                if let Some(output) = &self.screenshot {
+                    save_window(session, &output.with_extension("certificate.png"))?;
+                }
+                session
+                    .chrome
+                    .test_key(egui::Key::Escape, egui::Modifiers::NONE);
+                session.redraw()?;
+                let original = session.active().state().id;
+                session.execute(Command::NewTab);
+                Phase::CertificateInOtherTab {
+                    url: url.clone(),
+                    original,
+                }
+            }
+            Phase::CertificateInOtherTab { ref url, original } if has_loaded(&blank_address()) => {
+                assert!(
+                    session
+                        .active()
+                        .view
+                        .document_certificate_sha256()
+                        .is_none()
+                );
+                assert!(!session.active().view.blocked_mixed_content());
+                session.execute(Command::SelectTab(original));
+                check_certificate(session)?;
+                assert!(session.active().view.blocked_mixed_content());
+                session.execute(Command::Navigate(self.start.clone()));
+                Phase::CertificateCleared { url: url.clone() }
+            }
+            Phase::CertificateCleared { ref url } if has_loaded(&self.start) => {
+                assert!(!session.active().view.blocked_mixed_content());
+                assert!(
+                    session
+                        .active()
+                        .view
+                        .document_certificate_sha256()
+                        .is_none()
+                );
+                session.execute(Command::Back);
+                Phase::CertificateRestored { url: url.clone() }
+            }
+            Phase::CertificateRestored { ref url } if has_loaded(url) => {
+                check_certificate(session)?;
+                let url = url.join("index.html")?;
+                session.execute(Command::Navigate(url.clone()));
+                Phase::FrameParent { url }
+            }
+            Phase::FrameParent { ref url } if has_loaded(url) => {
+                check_certificate(session)?;
+                assert!(!session.active().view.blocked_mixed_content());
+                let port: u16 = env::var("SAOLA_TEST_FRAME_PORT")?.parse()?;
+                let frame = Url::parse(&format!("https://127.0.0.1:{port}/mixed-frame.html"))?;
+                assert_ne!(frame.origin(), url.origin());
+                let script = format!(
+                    "const frame = document.createElement('iframe'); frame.src = '{frame}'; void document.body.append(frame);"
+                );
+                session.active().view.evaluate_javascript(&script, |_| {});
+                Phase::FrameBlocked { frame }
+            }
+            Phase::FrameBlocked { ref frame } if session.active().view.blocked_mixed_content() => {
+                check_certificate(session)?;
+                session.execute(Command::Navigate(frame.clone()));
+                Phase::FrameAsDocument { url: frame.clone() }
+            }
+            Phase::FrameAsDocument { ref url } if has_loaded(url) => {
+                assert!(!session.active().view.blocked_mixed_content());
+                let expected = env::var("SAOLA_TEST_FRAME_SHA256")?;
+                assert_ne!(expected, env::var("SAOLA_TEST_TLS_SHA256")?);
+                check_fingerprint(session, &expected)?;
                 Phase::Done
             }
             _ => return Ok(()),
         };
-        session.servo.spin_event_loop();
+        session.pump_servo();
         Ok(())
     }
+}
+
+fn check_certificate(session: &Session) -> AppResult<()> {
+    check_fingerprint(session, &env::var("SAOLA_TEST_TLS_SHA256")?)
+}
+
+fn check_fingerprint(session: &Session, expected: &str) -> AppResult<()> {
+    let fingerprint = session
+        .active()
+        .view
+        .document_certificate_sha256()
+        .ok_or("missing fingerprint on the HTTPS document")?;
+    assert_eq!(expected.len(), 64);
+    for (index, byte) in fingerprint.iter().enumerate() {
+        let offset = index * 2;
+        assert_eq!(
+            *byte,
+            u8::from_str_radix(&expected[offset..offset + 2], 16)?
+        );
+    }
+    Ok(())
 }
 
 fn save_window(session: &mut Session, path: &std::path::Path) -> AppResult<()> {
@@ -596,9 +958,9 @@ fn check_search_suggestions(
     session.redraw()?;
     move_chrome_pointer(session, LogicalPosition::new(160.0, 98.0));
     session.redraw()?;
-    chrome_pointer_button(session, ElementState::Pressed);
+    chrome_pointer_button(session, ElementState::Pressed, MouseButton::Left);
     session.redraw()?;
-    chrome_pointer_button(session, ElementState::Released);
+    chrome_pointer_button(session, ElementState::Released, MouseButton::Left);
     let Some(Command::Navigate(url)) = session.chrome_frame().command else {
         return Err("Clicking the suggestion did not submit it".into());
     };
@@ -632,11 +994,19 @@ fn submit_address(session: &mut Session) -> AppResult<Url> {
 }
 
 fn chrome_click(session: &mut Session, point: LogicalPosition<f64>) -> AppResult<()> {
+    chrome_click_button(session, point, MouseButton::Left)
+}
+
+fn chrome_click_button(
+    session: &mut Session,
+    point: LogicalPosition<f64>,
+    button: MouseButton,
+) -> AppResult<()> {
     session.redraw()?;
     move_chrome_pointer(session, point);
     session.redraw()?;
     for state in [ElementState::Pressed, ElementState::Released] {
-        chrome_pointer_button(session, state);
+        chrome_pointer_button(session, state, button);
         session.redraw()?;
     }
     Ok(())
@@ -654,13 +1024,13 @@ fn move_chrome_pointer(session: &mut Session, point: LogicalPosition<f64>) {
     );
 }
 
-fn chrome_pointer_button(session: &mut Session, state: ElementState) {
+fn chrome_pointer_button(session: &mut Session, state: ElementState, button: MouseButton) {
     session.chrome.on_window_event(
         &session.window,
         &WindowEvent::MouseInput {
             device_id: DeviceId::dummy(),
             state,
-            button: MouseButton::Left,
+            button,
         },
     );
 }
@@ -719,9 +1089,15 @@ impl ApplicationHandler<BrowserEvent> for NavigationProbe {
             event_loop.exit();
         } else {
             self.browser.about_to_wait(event_loop);
-            let wake = match event_loop.control_flow() {
-                ControlFlow::WaitUntil(time) => time.min(self.deadline),
+            let deadline = match self.phase {
+                Phase::InspectCertificate { opened, .. } => {
+                    self.deadline.min(opened + Duration::from_millis(250))
+                }
                 _ => self.deadline,
+            };
+            let wake = match event_loop.control_flow() {
+                ControlFlow::WaitUntil(time) => time.min(deadline),
+                _ => deadline,
             };
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
         }

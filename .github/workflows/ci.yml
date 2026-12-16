@@ -15,3 +15,4 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --locked
+      - run: python -B -m unittest discover -s tests -p test_stage_tools.py

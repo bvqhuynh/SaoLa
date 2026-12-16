@@ -1,0 +1,122 @@
+# Relative to the Windows media build tree. Compare original outputs before combining SDKs.
+[binaries]
+"ffmpeg-7.1.6-build/out-persistent" = [
+    "avcodec-61.dll",
+    "avfilter-10.dll",
+    "avformat-61.dll",
+    "avutil-59.dll",
+    "swresample-5.dll",
+    "swscale-8.dll",
+]
+"gstreamer-1.28.10-source/glib-out" = [
+    "gio/gio-2.0-0.dll",
+    "glib/glib-2.0-0.dll",
+    "gmodule/gmodule-2.0-0.dll",
+    "gobject/gobject-2.0-0.dll",
+]
+"gstreamer-1.28.10-source/graphene-out" = ["src/graphene-1.0-0.dll"]
+"gstreamer-1.28.10-source/gst-libav-out" = ["ext/libav/gstlibav.dll"]
+"gstreamer-1.28.10-source/gst-plugins-bad-out" = [
+    "ext/dtls/gstdtls.dll",
+    "ext/webrtc/gstwebrtc.dll",
+    "gst/audiobuffersplit/gstaudiobuffersplit.dll",
+    "gst/id3tag/gstid3tag.dll",
+    "gst/proxy/gstproxy.dll",
+    "gst/videoparsers/gstvideoparsersbad.dll",
+    "gst-libs/gst/codecparsers/gstcodecparsers-1.0-0.dll",
+    "gst-libs/gst/play/gstplay-1.0-0.dll",
+    "gst-libs/gst/sctp/gstsctp-1.0-0.dll",
+    "gst-libs/gst/webrtc/gstwebrtc-1.0-0.dll",
+    "gst-libs/gst/webrtc/nice/gstwebrtcnice-1.0-0.dll",
+    "sys/wasapi/gstwasapi.dll",
+]
+"gstreamer-1.28.10-source/gst-plugins-base-out" = [
+    "ext/gl/gstopengl.dll",
+    "ext/ogg/gstogg.dll",
+    "ext/opus/gstopus.dll",
+    "ext/theora/gsttheora.dll",
+    "ext/vorbis/gstvorbis.dll",
+    "gst/app/gstapp.dll",
+    "gst/audioconvert/gstaudioconvert.dll",
+    "gst/audioresample/gstaudioresample.dll",
+    "gst/gio/gstgio.dll",
+    "gst/playback/gstplayback.dll",
+    "gst/typefind/gsttypefindfunctions.dll",
+    "gst/videoconvertscale/gstvideoconvertscale.dll",
+    "gst/volume/gstvolume.dll",
+    "gst-libs/gst/app/gstapp-1.0-0.dll",
+    "gst-libs/gst/audio/gstaudio-1.0-0.dll",
+    "gst-libs/gst/fft/gstfft-1.0-0.dll",
+    "gst-libs/gst/gl/gstgl-1.0-0.dll",
+    "gst-libs/gst/pbutils/gstpbutils-1.0-0.dll",
+    "gst-libs/gst/riff/gstriff-1.0-0.dll",
+    "gst-libs/gst/rtp/gstrtp-1.0-0.dll",
+    "gst-libs/gst/sdp/gstsdp-1.0-0.dll",
+    "gst-libs/gst/tag/gsttag-1.0-0.dll",
+    "gst-libs/gst/video/gstvideo-1.0-0.dll",
+]
+"gstreamer-1.28.10-source/gst-plugins-good-out" = [
+    "ext/vpx/gstvpx.dll",
+    "gst/audiofx/gstaudiofx.dll",
+    "gst/audioparsers/gstaudioparsers.dll",
+    "gst/autodetect/gstautodetect.dll",
+    "gst/deinterlace/gstdeinterlace.dll",
+    "gst/id3demux/gstid3demux.dll",
+    "gst/interleave/gstinterleave.dll",
+    "gst/isomp4/gstisomp4.dll",
+    "gst/matroska/gstmatroska.dll",
+    "gst/rtp/gstrtp.dll",
+    "gst/rtpmanager/gstrtpmanager.dll",
+    "gst/videofilter/gstvideofilter.dll",
+    "gst/wavparse/gstwavparse.dll",
+]
+"gstreamer-1.28.10-source/gstreamer-out" = [
+    "gst/gstreamer-1.0-0.dll",
+    "libs/gst/base/gstbase-1.0-0.dll",
+    "libs/gst/controller/gstcontroller-1.0-0.dll",
+    "libs/gst/net/gstnet-1.0-0.dll",
+    "plugins/elements/gstcoreelements.dll",
+]
+"gstreamer-1.28.10-source/libffi-3.8.3-binaries" = ["libffi-8.dll"]
+"gstreamer-1.28.10-source/libjpeg-out" = ["jpeg8.dll"]
+"gstreamer-1.28.10-source/libnice-out" = ["gst/gstnice.dll", "nice/nice-10.dll"]
+"gstreamer-1.28.10-source/libpng-out" = ["libpng16.dll"]
+"gstreamer-1.28.10-source/ogg-out" = ["ogg/libogg-0.dll"]
+"gstreamer-1.28.10-source/opus-out" = ["opus/opus-0.dll"]
+"gstreamer-1.28.10-source/orc-out" = ["orc/orc-0.4-0.dll"]
+"gstreamer-1.28.10-source/pcre2-out" = ["pcre2/pcre2-8-0.dll"]
+"gstreamer-1.28.10-source/proxy-intl-out" = ["intl-8.dll"]
+"gstreamer-1.28.10-source/theora-out" = ["theoradec-1.dll", "theoraenc-1.dll"]
+"gstreamer-1.28.10-source/vorbis-out" = ["vorbis/lib/libvorbis-0.dll", "vorbis/lib/libvorbisenc-2.dll"]
+"gstreamer-1.28.10-source/zlib-out" = ["zlib/z-1.dll"]
+"openssl-3.5.10-build/openssl-3.5.10" = ["libcrypto-3-x64.dll", "libssl-3-x64.dll"]
+
+# Map packaged notices to the corresponding source files, including statically linked libvpx.
+[notices]
+"FFmpeg-LGPL-2.1.txt" = "ffmpeg-7.1.6-build/ffmpeg-7.1.6/COPYING.LGPLv2.1"
+"glib/COPYING" = "gstreamer-1.28.10-source/glib-2.90.2/COPYING"
+"graphene/LICENSE.txt" = "gstreamer-1.28.10-source/graphene-1.10.8/LICENSE.txt"
+"gst-libav/COPYING" = "gstreamer-1.28.10-source/gst-libav-1.28.10/COPYING"
+"gst-plugins-bad/COPYING" = "gstreamer-1.28.10-source/gst-plugins-bad-1.28.10/COPYING"
+"gst-plugins-base/COPYING" = "gstreamer-1.28.10-source/gst-plugins-base-1.28.10/COPYING"
+"gst-plugins-good/COPYING" = "gstreamer-1.28.10-source/gst-plugins-good-1.28.10/COPYING"
+"gstreamer/COPYING" = "gstreamer-1.28.10-source/gstreamer-1.28.10/COPYING"
+"libffi/LICENSE" = "gstreamer-1.28.10-source/libffi-3.8.3/LICENSE"
+"libjpeg-turbo/LICENSE.md" = "gstreamer-1.28.10-source/libjpeg-turbo-3.2.1/LICENSE.md"
+"libjpeg-turbo/README.ijg" = "gstreamer-1.28.10-source/libjpeg-turbo-3.2.1/README.ijg"
+"libnice/COPYING" = "gstreamer-1.28.10-source/libnice-0.1.24/COPYING"
+"libnice/COPYING.LGPL" = "gstreamer-1.28.10-source/libnice-0.1.24/COPYING.LGPL"
+"libnice/COPYING.MPL" = "gstreamer-1.28.10-source/libnice-0.1.24/COPYING.MPL"
+"libogg/COPYING" = "gstreamer-1.28.10-source/libogg-1.3.6/COPYING"
+"libpng/LICENSE" = "gstreamer-1.28.10-source/libpng-1.6.59/LICENSE"
+"libtheora/COPYING" = "gstreamer-1.28.10-source/libtheora-1.2.0/COPYING"
+"libtheora/LICENSE" = "gstreamer-1.28.10-source/libtheora-1.2.0/LICENSE"
+"libvorbis/COPYING" = "gstreamer-1.28.10-source/libvorbis-1.3.7/COPYING"
+"libvpx/LICENSE" = "gstreamer-1.28.10-source/libvpx-1.17.0/LICENSE"
+"libvpx/PATENTS" = "gstreamer-1.28.10-source/libvpx-1.17.0/PATENTS"
+"OpenSSL-LICENSE.txt" = "openssl-3.5.10-build/openssl-3.5.10/LICENSE.txt"
+"opus/COPYING" = "gstreamer-1.28.10-source/opus-1.6.1/COPYING"
+"orc/COPYING" = "gstreamer-1.28.10-source/orc-0.4.44/COPYING"
+"pcre2/COPYING" = "gstreamer-1.28.10-source/pcre2-10.49/COPYING"
+"proxy-libintl/COPYING" = "gstreamer-1.28.10-source/proxy-libintl-0.5/COPYING"
+"zlib/LICENSE" = "gstreamer-1.28.10-source/zlib-1.4/LICENSE"

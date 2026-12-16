@@ -14,6 +14,21 @@ use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = env::args_os().skip(1).peekable();
+    if arguments
+        .peek()
+        .is_some_and(|argument| argument == "--delete-profile")
+    {
+        arguments.next();
+        let path = arguments
+            .next()
+            .ok_or("--delete-profile requires a directory")?;
+        if arguments.next().is_some() || path.to_string_lossy().starts_with("--") {
+            return Err("use --delete-profile DIRECTORY by itself".into());
+        }
+        profile::delete_profile(&PathBuf::from(path))?;
+        println!("Deleted saved browsing data from the SaoLa profile.");
+        return Ok(());
+    }
     let mut capture = None;
     let mut profile = None;
     loop {
@@ -32,7 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") => {
                 println!(
-                    "Usage: saola-desktop [--profile DIRECTORY] [--capture PATH.png] [URL]\n       saola-desktop --version"
+                    "Usage: saola-desktop [--profile DIRECTORY] [--capture PATH.png] [URL]\n       saola-desktop --delete-profile DIRECTORY\n       saola-desktop --version"
                 );
                 return Ok(());
             }
