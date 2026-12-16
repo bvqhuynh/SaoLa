@@ -11,9 +11,9 @@ from urllib.request import urlopen
 from zipfile import ZipFile
 
 
-AMALGAMATION = "sqlite-amalgamation-3540100"
-ARCHIVE_SHA256 = "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"
-SOURCE_SHA3_256 = "e2b869d3003b33c942b7dd7063604fbc53553e1b66609570df39b9b7b558ee81"
+AMALGAMATION = "sqlite-amalgamation-3550000"
+ARCHIVE_SHA3_256 = "d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214"
+SOURCE_SHA3_256 = "0ec0baba5c3f7d2a1b50193495f90d4336bf218d7d10ee29af0c7dedf16d3156"
 
 # Keep the features from libsqlite3-sys's bundled Windows build.
 DEFINES = (
@@ -43,8 +43,8 @@ CLANG_FLAGS = ("/nologo", "/c", "/O2", "/MD", "--target=x86_64-pc-windows-msvc")
 def source_code() -> bytes:
     with urlopen(f"https://www.sqlite.org/2026/{AMALGAMATION}.zip", timeout=60) as response:
         archive_bytes = response.read()
-    if hashlib.sha256(archive_bytes).hexdigest() != ARCHIVE_SHA256:
-        raise ValueError("SQLite archive SHA-256 mismatch")
+    if hashlib.sha3_256(archive_bytes).hexdigest() != ARCHIVE_SHA3_256:
+        raise ValueError("SQLite archive SHA3-256 mismatch")
     with ZipFile(io.BytesIO(archive_bytes)) as archive:
         code = archive.read(f"{AMALGAMATION}/sqlite3.c")
     if hashlib.sha3_256(code).hexdigest() != SOURCE_SHA3_256:

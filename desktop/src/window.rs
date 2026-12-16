@@ -1,4 +1,5 @@
 use std::cell::{Cell, Ref, RefCell};
+use std::collections::VecDeque;
 use std::error::Error;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -63,6 +64,7 @@ fn require_patched_sqlite() -> AppResult<()> {
 #[cfg(test)]
 #[test]
 fn linked_sqlite_meets_the_application_baseline() -> AppResult<()> {
+    println!("Linked SQLite {}", rusqlite::version());
     require_patched_sqlite()
 }
 
@@ -121,7 +123,7 @@ impl ApplicationHandler<BrowserEvent> for Browser {
         match event {
             BrowserEvent::ServoWake => {
                 if let Some(session) = &self.session {
-                    session.servo.spin_event_loop();
+                    session.pump_servo();
                 }
             }
             BrowserEvent::RedrawAt(deadline) => {
@@ -181,7 +183,7 @@ impl ApplicationHandler<BrowserEvent> for Browser {
             }
             _ => (),
         }
-        session.servo.spin_event_loop();
+        session.pump_servo();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -207,6 +209,7 @@ impl ApplicationHandler<BrowserEvent> for Browser {
 
 struct Session {
     tabs: Vec<TabView>,
+    closed_tabs: VecDeque<ClosedTab>,
     servo: Servo,
     page_surface: Rc<OffscreenRenderingContext>,
     surface: Rc<WindowRenderingContext>,
@@ -223,6 +226,14 @@ struct Session {
     proxy: EventLoopProxy<BrowserEvent>,
 }
 
+const MAX_CLOSED_TABS: usize = 16;
+
+struct ClosedTab {
+    url: Url,
+    index: usize,
+    zoom: f32,
+}
+
 pub(crate) struct TabView {
     view: WebView,
     state: Rc<RefCell<Tab>>,
@@ -232,6 +243,10 @@ impl TabView {
     pub(crate) fn state(&self) -> Ref<'_, Tab> {
         self.state.borrow()
     }
+
+    fn web_address(&self) -> Option<Url> {
+        address::web_address(&self.state().url)
+    }
 }
 
 impl Session {
@@ -240,7 +255,7 @@ impl Session {
         proxy: EventLoopProxy<BrowserEvent>,
         url: Url,
         capture: Option<PathBuf>,
-        profile: Profile,
+        mut profile: Profile,
     ) -> AppResult<Self> {
         let window = Rc::new(
             event_loop.create_window(
@@ -264,6 +279,8 @@ impl Session {
         let builder = ServoBuilder::default()
             .opts(Opts {
                 hard_fail: false,
+                #[cfg(all(test, target_os = "windows"))]
+                certificate_path: std::env::var("SAOLA_TEST_TLS_ROOT").ok(),
                 storage_directory: profile.storage_directory(),
                 cache_directory: profile.cache_directory(),
                 ..Opts::default()
@@ -281,9 +298,11 @@ impl Session {
 
         let page_surface = Rc::new(surface.offscreen_context(window.inner_size()));
         let settings = Settings::open(profile.settings_path());
+        profile.set_record_history(settings.preferences().record_history);
         let chrome = Chrome::new(event_loop, &window, &surface, proxy.clone(), settings);
         let mut session = Self {
             tabs: Vec::new(),
+            closed_tabs: VecDeque::new(),
             servo,
             page_surface,
             surface,
@@ -307,12 +326,30 @@ impl Session {
         Ok(session)
     }
 
+    fn pump_servo(&self) {
+        // A blocked request can change the open site popup without a new page frame.
+        let view = &self.active().view;
+        let blocked = view.blocked_mixed_content();
+        self.servo.spin_event_loop();
+        if blocked != view.blocked_mixed_content() {
+            self.window.request_redraw();
+        }
+    }
+
     fn redraw(&mut self) -> AppResult<()> {
         self.surface
             .make_current()
             .map_err(|error| format!("could not activate the rendering context: {error:?}"))?;
         self.tabs[self.selected].view.paint();
         let frame = self.chrome_frame();
+        if self.profile.borrow().records_history() != frame.record_history {
+            self.profile
+                .borrow_mut()
+                .set_record_history(frame.record_history);
+            if !frame.record_history {
+                self.closed_tabs.clear();
+            }
+        }
         let view = &self.tabs[self.selected].view;
         self.surface.prepare_for_rendering();
         self.chrome.paint(&self.window);
@@ -343,6 +380,9 @@ impl Session {
                 profile_error: self.profile_error.get(),
                 can_go_back: active.view.can_go_back(),
                 can_go_forward: active.view.can_go_forward(),
+                can_reopen_tab: !self.closed_tabs.is_empty(),
+                certificate_sha256: active.view.document_certificate_sha256(),
+                blocked_mixed_content: active.view.blocked_mixed_content(),
                 page_zoom: PageZoom::percent(active.view.page_zoom()),
             },
         )
@@ -371,6 +411,21 @@ impl Session {
                 self.open_tab(blank_address(), None);
                 self.chrome.focus_address();
             }
+            Command::DuplicateTab(id) => {
+                if let Some(index) = self.index_of(id)
+                    && let Some(url) = self.tabs[index].web_address()
+                {
+                    let zoom = self.tabs[index].view.page_zoom();
+                    self.open_tab_at(index + 1, url, None);
+                    self.active().view.set_page_zoom(zoom);
+                }
+            }
+            Command::ReopenClosedTab => {
+                if let Some(closed) = self.closed_tabs.pop_back() {
+                    self.open_tab_at(closed.index.min(self.tabs.len()), closed.url, None);
+                    self.active().view.set_page_zoom(closed.zoom);
+                }
+            }
             Command::SelectTab(id) => {
                 if let Some(index) = self.index_of(id) {
                     self.select_tab(index);
@@ -397,9 +452,20 @@ impl Session {
                         .set(self.profile.borrow_mut().toggle_bookmark(page).is_err());
                 }
             }
-            Command::ClearHistory => self
-                .profile_error
-                .set(self.profile.borrow_mut().clear_history().is_err()),
+            Command::ClearHistory => {
+                let result = self.profile.borrow_mut().clear_history();
+                self.profile_error.set(result.is_err());
+                if result.is_ok() {
+                    self.closed_tabs.clear();
+                }
+            }
+            Command::RemoveHistoryEntry(url) => {
+                let result = self.profile.borrow_mut().remove_history_entry(&url);
+                self.profile_error.set(result.is_err());
+                if result.is_ok() {
+                    self.closed_tabs.retain(|tab| tab.url.as_str() != url);
+                }
+            }
             _ => (),
         }
         self.window.request_redraw();
@@ -414,6 +480,10 @@ impl Session {
     }
 
     fn open_tab(&mut self, url: Url, capture: Option<PathBuf>) {
+        self.open_tab_at(self.tabs.len(), url, capture);
+    }
+
+    fn open_tab_at(&mut self, index: usize, url: Url, capture: Option<PathBuf>) {
         let id = TabId(self.next_tab_id);
         self.next_tab_id += 1;
         let state = Rc::new(RefCell::new(Tab::new(id)));
@@ -434,8 +504,11 @@ impl Session {
                 dismissed_file_picker: self.dismissed_file_picker.clone(),
             }))
             .build();
-        self.tabs.push(TabView { view, state });
-        self.select_tab(self.tabs.len() - 1);
+        if !self.tabs.is_empty() && index <= self.selected {
+            self.selected += 1;
+        }
+        self.tabs.insert(index, TabView { view, state });
+        self.select_tab(index);
     }
 
     fn select_tab(&mut self, index: usize) {
@@ -461,6 +534,19 @@ impl Session {
         let Some(index) = self.index_of(id) else {
             return;
         };
+        let tab = &self.tabs[index];
+        if self.profile.borrow().records_history()
+            && let Some(url) = tab.web_address()
+        {
+            if self.closed_tabs.len() == MAX_CLOSED_TABS {
+                self.closed_tabs.pop_front();
+            }
+            self.closed_tabs.push_back(ClosedTab {
+                url,
+                index,
+                zoom: tab.view.page_zoom(),
+            });
+        }
         if self.tabs.len() == 1 {
             self.open_tab(blank_address(), None);
         }
@@ -481,7 +567,7 @@ fn blank_address() -> Url {
 
 fn saved_page(view: &WebView) -> Option<SavedPage> {
     let url = view.url()?;
-    if !matches!(url.scheme(), "http" | "https") || !address::is_address(&url) {
+    if !address::is_web_address(&url) {
         return None;
     }
     Some(SavedPage {
@@ -574,7 +660,8 @@ impl WebViewDelegate for PageDelegate {
         if status != LoadStatus::Complete {
             return;
         }
-        if let Some(page) = saved_page(&view) {
+        let record_history = self.profile.borrow().records_history();
+        if record_history && let Some(page) = saved_page(&view) {
             self.profile_error
                 .set(self.profile.borrow_mut().visit(page).is_err());
         }

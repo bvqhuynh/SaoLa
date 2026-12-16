@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HTTPS frame fixture</title>
+<script>
+  if (window.parent !== window && location.protocol === "https:") {
+    fetch("http://mixed-content.invalid/").catch(() => {});
+  }
+</script>

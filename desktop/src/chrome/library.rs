@@ -6,7 +6,7 @@ use egui::{
 use super::text::Text;
 use super::{Command, Icon, icons};
 use crate::address;
-use crate::profile::Profile;
+use crate::profile::{Profile, SavedPage};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LibrarySection {
@@ -135,18 +135,8 @@ impl Library {
                         let mut found = false;
                         for page in pages.iter().filter(|page| page.matches_query(&query)) {
                             found = true;
-                            if ui
-                                .add_sized(
-                                    vec2(ui.available_width(), 29.0),
-                                    Button::new((page.label(), egui::Atom::grow()))
-                                        .truncate()
-                                        .frame_when_inactive(false),
-                                )
-                                .on_hover_text(&page.url)
-                                .clicked()
-                                && let Ok(url) = address::parse(&page.url)
-                            {
-                                *command = Some(Command::Navigate(url));
+                            if let Some(action) = page_row(ui, page, self.section, text) {
+                                *command = Some(action);
                             }
                         }
                         if !found {
@@ -182,4 +172,35 @@ impl Library {
             }
         }
     }
+}
+
+fn page_row(
+    ui: &mut Ui,
+    page: &SavedPage,
+    section: LibrarySection,
+    text: &Text,
+) -> Option<Command> {
+    let size = vec2(ui.available_width(), 29.0);
+    ui.push_id(&page.url, |ui| {
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            if section == LibrarySection::History
+                && icons::button(ui, Icon::Close, text.remove_history_entry, true, false).clicked()
+            {
+                return Some(Command::RemoveHistoryEntry(page.url.clone()));
+            }
+            let open = Button::new((page.label(), egui::Atom::grow()))
+                .truncate()
+                .frame_when_inactive(false);
+            if ui
+                .add_sized(vec2(ui.available_width(), size.y), open)
+                .on_hover_text(&page.url)
+                .clicked()
+            {
+                return address::parse(&page.url).ok().map(Command::Navigate);
+            }
+            None
+        })
+        .inner
+    })
+    .inner
 }

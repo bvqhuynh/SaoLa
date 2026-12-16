@@ -6906,11 +6906,11 @@ dependencies = [
 
 [[package]]
 name = "saola-core"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.0"
 
 [[package]]
 name = "saola-desktop"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.0"
 dependencies = [
  "egui",
  "egui_glow",

@@ -3,12 +3,18 @@ use egui::{Align, Context, Id, Layout, Modal, RichText, ScrollArea, Ui};
 use super::text::Text;
 use crate::settings::{Language, Preferences, SearchEngine, SettingsIssue, ThemeMode};
 
+pub(super) enum Action {
+    None,
+    Close,
+    RetrySave,
+}
+
 pub(super) fn show(
     context: &Context,
     text: &Text,
     preferences: &mut Preferences,
     issue: Option<SettingsIssue>,
-) -> bool {
+) -> Action {
     let modal = Modal::new(Id::unique("settings-dialog")).show(context, |ui| {
         ui.set_width(320.0);
         ui.heading(text.settings);
@@ -49,7 +55,11 @@ pub(super) fn show(
                     ],
                 );
                 ui.add_space(6.0);
-                ui.checkbox(&mut preferences.search_suggestions, text.search_suggestions);
+                ui.checkbox(&mut preferences.search_suggestions, text.search_suggestions)
+                    .on_hover_text(text.search_suggestions_help);
+                ui.add_space(8.0);
+                ui.checkbox(&mut preferences.record_history, text.record_history)
+                    .on_hover_text(text.record_history_help);
                 if let Some(issue) = issue {
                     ui.add_space(10.0);
                     let message = match issue {
@@ -62,11 +72,23 @@ pub(super) fn show(
         ui.add_space(12.0);
         ui.separator();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.button(text.close).clicked()
+            if ui.button(text.close).clicked() {
+                Action::Close
+            } else if matches!(issue, Some(SettingsIssue::Save))
+                && ui.button(text.retry_save).clicked()
+            {
+                Action::RetrySave
+            } else {
+                Action::None
+            }
         })
         .inner
     });
-    modal.inner || modal.should_close()
+    if modal.should_close() {
+        Action::Close
+    } else {
+        modal.inner
+    }
 }
 
 fn choices<T: Copy + PartialEq>(

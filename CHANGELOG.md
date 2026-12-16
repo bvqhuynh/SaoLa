@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Fixed
+
+- When a settings write fails, the toolbar keeps an **Unsaved changes** shortcut visible after Settings closes. **Retry saving** writes the current choices without requiring a change to history or suggestion preferences.
+- An unreadable settings file now pauses history recording and online suggestions. Opening a page preserves the existing Library and the damaged preferences file. Settings explains when the file will be replaced.
+
+### Added
+
+- Added **Reopen closed tab** to the toolbar menu and `Ctrl+Shift+T` to reopen the latest closed web page in the current session. The tab returns to its previous position when available and uses its previous zoom level.
+- Added a tab context menu to duplicate a web tab, copy its address, or close it. Duplicating opens the committed address beside the original tab and keeps its zoom level.
+- Added **Save browsing history** in Settings. Turning it off pauses new visits and discards the list of closed tabs available to reopen. Saved visits remain available to clear from the Library.
+- Added **Remove from history** beside each visit. It also removes matching closed tabs and preserves bookmarks.
+- Added **Site information** to the HTTP or HTTPS button beside the address bar. It shows the committed page origin, the address protocol, and SaoLa's permission policy.
+- HTTPS site information now shows the SHA-256 fingerprint of the page certificate when available. It warns when Servo reports blocking mixed content for the current page.
+- Opening a cached HTTPS frame as a page preserves its own certificate fingerprint and resets the previous page's content warning.
+- Added `--delete-profile DIRECTORY` for saved profiles initialized in an empty directory by this build. It removes the profile's library, preferences, site storage, and cache while preserving unrelated files in the directory.
+
+### Changed
+
+- Updated the application version to `0.1.0-beta.0`.
+- Made remote search suggestions opt-in for profiles with no saved choice. Local address suggestions and submitted searches remain available.
+- Clearing history also removes the list of tabs available to reopen.
+- Saved profiles now reject redirected roots and managed entries during startup. Windows protects the active profile lock against replacement.
+- Windows x64 staging now uses the GStreamer SDK selected by Servo, verifies the architecture of each executable and DLL, includes the SDK's license notices, and checks decoding with loopback WAV, AAC, Vorbis, H.264, and VP9 fixtures.
+- Added `stage -GStreamerRuntime DIRECTORY` to check an alternate GStreamer SDK against the same executable and Servo's existing plugin list, including the symbols imported from the selected SDK DLLs.
+- Added embedded media DLL version information to the staging manifest for dependency review.
+- Added a loopback DTLS probe for staged GStreamer DLLs.
+- Added `stage -StrictMediaShutdown` to fail media validation if GLib reports a critical during decoding or shutdown.
+- Added a standalone Windows stage verifier that checks hashes and executable architecture after transferring a development build.
+- Added `--check-project` to compare a staged build with the checkout's application version, Servo revision and both patch hashes.
+- Added a build-time comparison of media DLLs and notices against their original files. Alternate runtime staging detects a missing `vcruntime140_1.dll` even when Windows can load a system copy.
+- Added `stage -ReferenceStage` to catch reassigned DLL ordinals when upgrading an existing media runtime.
+- Updated the Windows build's statically linked SQLite to 3.55.0 and verify the source archive against SQLite's published SHA3-256.
+
+## 0.1.0-alpha.0
+
 ### Added
 
 - Added a native new-tab page with shortcuts to the address bar, Bookmarks, and History.

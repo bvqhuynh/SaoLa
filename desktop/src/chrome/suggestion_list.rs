@@ -30,6 +30,7 @@ impl Suggestion {
 }
 
 pub(super) struct SuggestionList {
+    proxy: EventLoopProxy<BrowserEvent>,
     worker: Option<watch::Sender<Option<Request>>>,
     generation: u64,
     pending_request: bool,
@@ -40,7 +41,8 @@ pub(super) struct SuggestionList {
 impl SuggestionList {
     pub(super) fn new(proxy: EventLoopProxy<BrowserEvent>) -> Self {
         Self {
-            worker: (!cfg!(test)).then(|| suggestions::start(proxy)),
+            proxy,
+            worker: None,
             generation: 0,
             pending_request: false,
             entries: Vec::new(),
@@ -73,7 +75,10 @@ impl SuggestionList {
                 engine.and_then(|engine| Request::new(self.generation, address, engine))
         {
             self.pending_request = true;
-            if let Some(worker) = &self.worker {
+            if !cfg!(test) {
+                let worker = self
+                    .worker
+                    .get_or_insert_with(|| suggestions::start(self.proxy.clone()));
                 let _ = worker.send(Some(request));
             }
         }

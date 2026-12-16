@@ -4,11 +4,11 @@ version = 3
 
 [[package]]
 name = "saola"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.0"
 dependencies = [
  "saola-core",
 ]
 
 [[package]]
 name = "saola-core"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.0"
