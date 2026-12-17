@@ -3,14 +3,14 @@ use std::collections::VecDeque;
 use std::error::Error;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use euclid::Scale;
 use saola_core::{Tab, TabId};
-use servo::{
-    Cursor, EmbedderControl, EventLoopWaker, LoadStatus, NavigationRequest,
-    OffscreenRenderingContext, Opts, PermissionRequest, RenderingContext, Servo, ServoBuilder,
-    WebView, WebViewBuilder, WebViewDelegate, WindowRenderingContext,
+use saola_engine::{
+    Cursor, EmbedderControl, Engine, EventLoopWaker, LoadStatus, NavigationRequest,
+    OffscreenRenderingContext, Opts, PermissionRequest, RenderingContext, WebView, WebViewDelegate,
+    WindowRenderingContext,
 };
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -174,6 +174,7 @@ impl ApplicationHandler<BrowserEvent> for Browser {
                     tab.view
                         .set_hidpi_scale_factor(Scale::new(scale_factor as f32));
                 }
+                session.request_page_paint();
             }
             WindowEvent::RedrawRequested => {
                 if let Err(error) = session.redraw() {
@@ -193,13 +194,12 @@ impl ApplicationHandler<BrowserEvent> for Browser {
             session.window.request_redraw();
             self.redraw_at = None;
         }
-        let next = match (self.redraw_at, session.active().view.animating()) {
-            (Some(deadline), true) => Some(deadline.min(now + Duration::from_millis(16))),
-            (None, true) => Some(now + Duration::from_millis(16)),
-            (deadline, false) => deadline,
-        };
-        self.redraw_at = next;
-        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        // Servo's refresh driver wakes us for animation frames. Only egui
+        // needs a separate deadline, otherwise the two timers race to repaint.
+        event_loop.set_control_flow(
+            self.redraw_at
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+        );
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
@@ -210,8 +210,11 @@ impl ApplicationHandler<BrowserEvent> for Browser {
 struct Session {
     tabs: Vec<TabView>,
     closed_tabs: VecDeque<ClosedTab>,
-    servo: Servo,
+    engine: Engine,
     page_surface: Rc<OffscreenRenderingContext>,
+    page_dirty: Rc<Cell<bool>>,
+    #[cfg(all(test, windows))]
+    page_paints: usize,
     surface: Rc<WindowRenderingContext>,
     window: Rc<Window>,
     chrome: Chrome,
@@ -276,25 +279,24 @@ impl Session {
         surface
             .make_current()
             .map_err(|error| format!("could not activate the rendering context: {error:?}"))?;
-        let builder = ServoBuilder::default()
-            .opts(Opts {
+        let engine = Engine::start(
+            Box::new(ServoWaker(proxy.clone())),
+            profile.storage_directory(),
+            profile.cache_directory(),
+            Opts {
                 hard_fail: false,
                 #[cfg(all(test, target_os = "windows"))]
                 certificate_path: std::env::var("SAOLA_TEST_TLS_ROOT").ok(),
-                storage_directory: profile.storage_directory(),
-                cache_directory: profile.cache_directory(),
                 ..Opts::default()
-            })
-            .event_loop_waker(Box::new(ServoWaker(proxy.clone())));
-        // Expose a fixture-only API so the browser test can reach the permission delegate.
-        #[cfg(all(test, target_os = "windows"))]
-        let builder = builder.preferences(servo::Preferences {
-            dom_geolocation_enabled: true,
-            dom_geolocation_test_position_enabled: true,
-            ..servo::Preferences::default()
-        });
-        let servo = builder.build();
-        servo.setup_logging();
+            },
+            saola_engine::Preferences {
+                #[cfg(all(test, target_os = "windows"))]
+                dom_geolocation_enabled: true,
+                #[cfg(all(test, target_os = "windows"))]
+                dom_geolocation_test_position_enabled: true,
+                ..Default::default()
+            },
+        );
 
         let page_surface = Rc::new(surface.offscreen_context(window.inner_size()));
         let settings = Settings::open(profile.settings_path());
@@ -303,8 +305,11 @@ impl Session {
         let mut session = Self {
             tabs: Vec::new(),
             closed_tabs: VecDeque::new(),
-            servo,
+            engine,
             page_surface,
+            page_dirty: Rc::new(Cell::new(true)),
+            #[cfg(all(test, windows))]
+            page_paints: 0,
             surface,
             window,
             chrome,
@@ -327,20 +332,27 @@ impl Session {
     }
 
     fn pump_servo(&self) {
-        // A blocked request can change the open site popup without a new page frame.
-        let view = &self.active().view;
-        let blocked = view.blocked_mixed_content();
-        self.servo.spin_event_loop();
-        if blocked != view.blocked_mixed_content() {
-            self.window.request_redraw();
-        }
+        self.engine.spin_event_loop();
+    }
+
+    fn request_page_paint(&self) {
+        self.page_dirty.set(true);
+        self.window.request_redraw();
     }
 
     fn redraw(&mut self) -> AppResult<()> {
         self.surface
             .make_current()
             .map_err(|error| format!("could not activate the rendering context: {error:?}"))?;
-        self.tabs[self.selected].view.paint();
+        // The offscreen framebuffer survives a window present. A chrome-only
+        // redraw can composite it again without running WebRender a second time.
+        if self.page_dirty.replace(false) {
+            self.active().view.paint();
+            #[cfg(all(test, windows))]
+            {
+                self.page_paints += 1;
+            }
+        }
         let frame = self.chrome_frame();
         if self.profile.borrow().records_history() != frame.record_history {
             self.profile
@@ -355,11 +367,13 @@ impl Session {
         self.chrome.paint(&self.window);
         self.surface.present();
 
-        let size = self
-            .input
-            .set_viewport(frame.page, self.window.scale_factor());
-        if self.page_surface.size() != size {
+        let size = self.input.set_viewport(frame.page);
+        let old_size = self.page_surface.size();
+        if old_size != size {
             view.resize(size);
+            if self.page_surface.size() != old_size {
+                self.request_page_paint();
+            }
         }
         view.set_focused(self.window.has_focus() && !frame.keyboard_in_chrome);
         if let Some(command) = frame.command {
@@ -381,8 +395,6 @@ impl Session {
                 can_go_back: active.view.can_go_back(),
                 can_go_forward: active.view.can_go_forward(),
                 can_reopen_tab: !self.closed_tabs.is_empty(),
-                certificate_sha256: active.view.document_certificate_sha256(),
-                blocked_mixed_content: active.view.blocked_mixed_content(),
                 page_zoom: PageZoom::percent(active.view.page_zoom()),
             },
         )
@@ -488,12 +500,14 @@ impl Session {
         self.next_tab_id += 1;
         let state = Rc::new(RefCell::new(Tab::new(id)));
         state.borrow_mut().request(url.to_string());
-        let view = WebViewBuilder::new(&self.servo, self.page_surface.clone())
-            .url(url)
-            .hidpi_scale_factor(Scale::new(self.window.scale_factor() as f32))
-            .delegate(Rc::new(PageDelegate {
+        let view = self.engine.new_view(
+            self.page_surface.clone(),
+            url,
+            self.window.scale_factor() as f32,
+            Rc::new(PageDelegate {
                 id,
                 active_id: self.active_id.clone(),
+                page_dirty: self.page_dirty.clone(),
                 window: self.window.clone(),
                 proxy: self.proxy.clone(),
                 capture: RefCell::new(capture),
@@ -502,8 +516,8 @@ impl Session {
                 profile_error: self.profile_error.clone(),
                 #[cfg(all(test, target_os = "windows"))]
                 dismissed_file_picker: self.dismissed_file_picker.clone(),
-            }))
-            .build();
+            }),
+        );
         if !self.tabs.is_empty() && index <= self.selected {
             self.selected += 1;
         }
@@ -527,7 +541,8 @@ impl Session {
         tab.view.set_focused(self.window.has_focus());
         self.chrome.reset_address();
         self.input.reset_pointer();
-        self.window.request_redraw();
+        // All tabs share one framebuffer. Never reuse the previous tab's pixels.
+        self.request_page_paint();
     }
 
     fn close_tab(&mut self, id: TabId) {
@@ -587,6 +602,7 @@ impl Drop for Session {
 struct PageDelegate {
     id: TabId,
     active_id: Rc<Cell<TabId>>,
+    page_dirty: Rc<Cell<bool>>,
     window: Rc<Window>,
     proxy: EventLoopProxy<BrowserEvent>,
     capture: RefCell<Option<PathBuf>>,
@@ -599,7 +615,7 @@ struct PageDelegate {
 
 impl WebViewDelegate for PageDelegate {
     fn notify_new_frame_ready(&self, _: WebView) {
-        if self.id == self.active_id.get() {
+        if self.id == self.active_id.get() && !self.page_dirty.replace(true) {
             self.window.request_redraw();
         }
     }
@@ -618,7 +634,7 @@ impl WebViewDelegate for PageDelegate {
         let _ = self.proxy.send_event(BrowserEvent::TabClosed(self.id));
     }
 
-    fn notify_traversal_complete(&self, _: WebView, _: servo::TraversalId) {
+    fn notify_traversal_complete(&self, _: WebView, _: saola_engine::TraversalId) {
         self.tab.borrow_mut().finish_load();
         self.window.request_redraw();
     }

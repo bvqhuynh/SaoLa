@@ -2,7 +2,9 @@
 
 A native desktop browser project written in Rust and powered by Servo. Windows x64 is the first target.
 
-The Windows x64 desktop beta opens a native window with a new-tab page, navigation controls, and a Library for history and bookmarks. It renders pages through the pinned Servo checkout and starts with a temporary profile by default. The Rust workspace also provides a CLI scaffold. [Project status](docs/STATUS.md)
+The Windows x64 desktop beta opens a native window with a new-tab page, navigation controls, and a Library for history and bookmarks. It renders pages through the unmodified [Servo v0.9.0 release](https://github.com/servo/servo/releases/tag/v0.9.0) and the [SaoLa engine adapter](desktop/engine/src/lib.rs) and starts with a temporary profile by default. The Rust workspace also provides a CLI scaffold. [Project status](docs/STATUS.md)
+
+Use controlled fixtures only. [Known limitations](docs/SECURITY.md) include attachment handling and Windows process isolation.
 
 ## Get started
 

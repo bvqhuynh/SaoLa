@@ -1,9 +1,10 @@
 use std::env;
 use std::os::windows::fs::OpenOptionsExt;
 use std::rc::Weak;
+use std::time::Duration;
 
 use saola_core::LoadState;
-use servo::{DeviceIntPoint, DeviceIntRect, DevicePoint};
+use saola_engine::{DeviceIntPoint, DeviceIntRect, DevicePoint};
 use winit::dpi::LogicalPosition;
 use winit::event::{DeviceId, ElementState, MouseButton};
 use winit::platform::windows::EventLoopBuilderExtWindows;
@@ -12,6 +13,8 @@ use crate::chrome::LibrarySection;
 use crate::settings::{Language, Preferences, SearchEngine, ThemeMode};
 
 use super::*;
+
+mod content;
 
 #[test]
 #[ignore = "requires a native Windows display and the loopback navigation fixture"]
@@ -44,7 +47,8 @@ fn browser_lifecycle_on_loopback() -> AppResult<()> {
         permissions,
         origins,
         phase: Phase::Start,
-        deadline: Instant::now() + Duration::from_secs(45),
+        checks: content::ContentChecks::default(),
+        deadline: Instant::now() + Duration::from_secs(60),
         screenshot: env::var_os("SAOLA_TEST_WINDOW_FRAME").map(PathBuf::from),
     };
     event_loop.run_app(&mut probe)?;
@@ -65,7 +69,7 @@ fn browser_lifecycle_on_loopback() -> AppResult<()> {
             record_history: false,
         },
     );
-    Ok(())
+    probe.checks.finish()
 }
 
 #[derive(Debug)]
@@ -114,31 +118,30 @@ enum Phase {
     HistoryRecordingPaused {
         expected_visits: usize,
     },
+    Updates(content::Update),
+    Content(content::Probe),
     OpenTlsFixture,
-    Certificate {
+    Https {
         url: Url,
     },
-    MixedContent {
-        url: Url,
-    },
-    InspectCertificate {
+    InspectHttps {
         url: Url,
         opened: Instant,
     },
-    CertificateInOtherTab {
+    HttpsInOtherTab {
         url: Url,
         original: TabId,
     },
-    CertificateCleared {
+    HttpsCleared {
         url: Url,
     },
-    CertificateRestored {
+    HttpsRestored {
         url: Url,
     },
     FrameParent {
         url: Url,
     },
-    FrameBlocked {
+    FrameLoaded {
         frame: Url,
     },
     FrameAsDocument {
@@ -154,6 +157,7 @@ struct NavigationProbe {
     permissions: Url,
     origins: Url,
     phase: Phase,
+    checks: content::ContentChecks,
     deadline: Instant,
     screenshot: Option<PathBuf>,
 }
@@ -169,13 +173,6 @@ impl NavigationProbe {
         };
         self.phase = match self.phase {
             Phase::Start if has_loaded(&self.start) => {
-                assert!(
-                    session
-                        .active()
-                        .view
-                        .document_certificate_sha256()
-                        .is_none()
-                );
                 session.chrome.test_key(
                     egui::Key::T,
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -337,6 +334,23 @@ impl NavigationProbe {
                 session
                     .chrome
                     .on_window_event(&session.window, &WindowEvent::Focused(true));
+                assert!(session.chrome.test_preferences().0.search_suggestions);
+                chrome_click(session, LogicalPosition::new(260.0, 59.0))?;
+                session.chrome.test_text("rust web");
+                session.redraw()?;
+                let old_request = session.chrome.test_suggestion_generation();
+                chrome_click(session, LogicalPosition::new(676.0, 59.0))?;
+                chrome_click(session, LogicalPosition::new(520.0, 196.0))?;
+                assert!(session.chrome.test_settings_open());
+                chrome_click(session, LogicalPosition::new(205.0, 306.0))?;
+                assert!(!session.chrome.test_preferences().0.search_suggestions);
+                assert!(
+                    !session
+                        .chrome
+                        .receive_suggestions(old_request, vec!["stale".into()])
+                );
+                chrome_click(session, LogicalPosition::new(60.0, 59.0))?;
+                session.chrome.reset_address();
                 chrome_click(session, LogicalPosition::new(260.0, 59.0))?;
                 session.chrome.test_text("rust web");
                 session.redraw()?;
@@ -349,9 +363,9 @@ impl NavigationProbe {
                 chrome_click(session, LogicalPosition::new(676.0, 59.0))?;
                 chrome_click(session, LogicalPosition::new(520.0, 196.0))?;
                 assert!(session.chrome.test_settings_open());
-                assert_eq!(session.chrome.test_preferences().0, Preferences::default());
+                assert!(!session.chrome.test_preferences().0.search_suggestions);
                 chrome_click(session, LogicalPosition::new(205.0, 306.0))?;
-                assert!(session.chrome.test_preferences().0.search_suggestions);
+                assert_eq!(session.chrome.test_preferences().0, Preferences::default());
                 chrome_click(session, LogicalPosition::new(60.0, 59.0))?;
                 check_search_suggestions(session, self.screenshot.as_deref())?;
                 chrome_click(session, LogicalPosition::new(260.0, 59.0))?;
@@ -516,13 +530,7 @@ impl NavigationProbe {
                 chrome_click(session, LogicalPosition::new(676.0, 59.0))?;
                 chrome_click(session, LogicalPosition::new(520.0, 196.0))?;
                 assert!(session.chrome.test_settings_open());
-                assert_eq!(
-                    session.chrome.test_preferences().0,
-                    Preferences {
-                        search_suggestions: true,
-                        ..Preferences::default()
-                    },
-                );
+                assert_eq!(session.chrome.test_preferences().0, Preferences::default());
                 chrome_click(session, LogicalPosition::new(330.0, 148.0))?;
                 assert_eq!(session.chrome.test_preferences().1, egui::Theme::Dark);
                 session.chrome.on_window_event(
@@ -591,6 +599,8 @@ impl NavigationProbe {
                 chrome_click(session, LogicalPosition::new(60.0, 59.0))?;
                 assert!(!session.chrome.test_settings_open());
                 chrome_click(session, LogicalPosition::new(260.0, 59.0))?;
+                // Let egui finish transferring focus out of the popup before typing.
+                session.redraw()?;
                 session.chrome.test_text("saola browser");
                 session.redraw()?;
                 assert!(!session.chrome.test_has_suggestion_request());
@@ -752,7 +762,29 @@ impl NavigationProbe {
                 assert!(!session.profile_error.get());
                 assert!(session.profile.borrow().history().is_empty());
                 assert!(session.closed_tabs.is_empty());
-                if env::var_os("SAOLA_TEST_TLS_URL").is_some() {
+                session.open_tab(self.start.join("updates.html")?, None);
+                Phase::Updates(content::Update::Initial)
+            }
+            Phase::Updates(ref mut update) => {
+                if !update.advance(session, self.screenshot.as_deref(), &mut self.checks)? {
+                    return Ok(());
+                }
+                let id = session.active().state().id;
+                session.execute(Command::CloseTab(id));
+                session.open_tab(self.start.join("content.html?vp9")?, None);
+                Phase::Content(content::Probe::default())
+            }
+            Phase::Content(ref mut probe) => {
+                if !probe.advance(session, self.screenshot.as_deref(), &mut self.checks)? {
+                    return Ok(());
+                }
+                let first_clip = session.active().state().url.ends_with("?vp9");
+                let id = session.active().state().id;
+                session.execute(Command::CloseTab(id));
+                if first_clip {
+                    session.open_tab(self.start.join("content.html?mp4")?, None);
+                    Phase::Content(content::Probe::default())
+                } else if env::var_os("SAOLA_TEST_TLS_URL").is_some() {
                     Phase::OpenTlsFixture
                 } else {
                     Phase::Done
@@ -763,32 +795,21 @@ impl NavigationProbe {
                 assert_eq!(url.scheme(), "https");
                 assert_eq!(url.host_str(), Some("127.0.0.1"));
                 session.execute(Command::Navigate(url.clone()));
-                Phase::Certificate { url }
+                Phase::Https { url }
             }
-            Phase::Certificate { ref url } if has_loaded(url) => {
-                check_certificate(session)?;
-                assert!(!session.active().view.blocked_mixed_content());
+            Phase::Https { ref url } if has_loaded(url) => {
                 chrome_click(session, LogicalPosition::new(126.0, 59.0))?;
                 assert!(session.chrome.test_site_information_open());
-                session.active().view.evaluate_javascript(
-                    "void fetch('http://mixed-content.invalid/').catch(() => {})",
-                    |_| {},
-                );
-                Phase::MixedContent { url: url.clone() }
-            }
-            Phase::MixedContent { ref url } if session.active().view.blocked_mixed_content() => {
-                check_certificate(session)?;
-                assert!(session.chrome.test_site_information_open());
-                Phase::InspectCertificate {
+                Phase::InspectHttps {
                     url: url.clone(),
                     opened: Instant::now(),
                 }
             }
-            Phase::InspectCertificate { ref url, opened }
+            Phase::InspectHttps { ref url, opened }
                 if self.screenshot.is_none() || opened.elapsed() >= Duration::from_millis(250) =>
             {
                 if let Some(output) = &self.screenshot {
-                    save_window(session, &output.with_extension("certificate.png"))?;
+                    save_window(session, &output.with_extension("https.png"))?;
                 }
                 session
                     .chrome
@@ -796,66 +817,47 @@ impl NavigationProbe {
                 session.redraw()?;
                 let original = session.active().state().id;
                 session.execute(Command::NewTab);
-                Phase::CertificateInOtherTab {
+                Phase::HttpsInOtherTab {
                     url: url.clone(),
                     original,
                 }
             }
-            Phase::CertificateInOtherTab { ref url, original } if has_loaded(&blank_address()) => {
-                assert!(
-                    session
-                        .active()
-                        .view
-                        .document_certificate_sha256()
-                        .is_none()
-                );
-                assert!(!session.active().view.blocked_mixed_content());
+            Phase::HttpsInOtherTab { ref url, original } if has_loaded(&blank_address()) => {
                 session.execute(Command::SelectTab(original));
-                check_certificate(session)?;
-                assert!(session.active().view.blocked_mixed_content());
+                assert_eq!(session.active().state().url, url.as_str());
                 session.execute(Command::Navigate(self.start.clone()));
-                Phase::CertificateCleared { url: url.clone() }
+                Phase::HttpsCleared { url: url.clone() }
             }
-            Phase::CertificateCleared { ref url } if has_loaded(&self.start) => {
-                assert!(!session.active().view.blocked_mixed_content());
-                assert!(
-                    session
-                        .active()
-                        .view
-                        .document_certificate_sha256()
-                        .is_none()
-                );
+            Phase::HttpsCleared { ref url } if has_loaded(&self.start) => {
                 session.execute(Command::Back);
-                Phase::CertificateRestored { url: url.clone() }
+                Phase::HttpsRestored { url: url.clone() }
             }
-            Phase::CertificateRestored { ref url } if has_loaded(url) => {
-                check_certificate(session)?;
+            Phase::HttpsRestored { ref url } if has_loaded(url) => {
                 let url = url.join("index.html")?;
                 session.execute(Command::Navigate(url.clone()));
                 Phase::FrameParent { url }
             }
             Phase::FrameParent { ref url } if has_loaded(url) => {
-                check_certificate(session)?;
-                assert!(!session.active().view.blocked_mixed_content());
                 let port: u16 = env::var("SAOLA_TEST_FRAME_PORT")?.parse()?;
                 let frame = Url::parse(&format!("https://127.0.0.1:{port}/mixed-frame.html"))?;
                 assert_ne!(frame.origin(), url.origin());
                 let script = format!(
-                    "const frame = document.createElement('iframe'); frame.src = '{frame}'; void document.body.append(frame);"
+                    "const frame = document.createElement('iframe'); frame.onload = () => document.title = 'Frame loaded'; frame.src = '{frame}'; void document.body.append(frame);"
                 );
                 session.active().view.evaluate_javascript(&script, |_| {});
-                Phase::FrameBlocked { frame }
+                Phase::FrameLoaded { frame }
             }
-            Phase::FrameBlocked { ref frame } if session.active().view.blocked_mixed_content() => {
-                check_certificate(session)?;
+            Phase::FrameLoaded { ref frame }
+                if session.active().state().title.as_deref() == Some("Frame loaded") =>
+            {
                 session.execute(Command::Navigate(frame.clone()));
                 Phase::FrameAsDocument { url: frame.clone() }
             }
             Phase::FrameAsDocument { ref url } if has_loaded(url) => {
-                assert!(!session.active().view.blocked_mixed_content());
-                let expected = env::var("SAOLA_TEST_FRAME_SHA256")?;
-                assert_ne!(expected, env::var("SAOLA_TEST_TLS_SHA256")?);
-                check_fingerprint(session, &expected)?;
+                assert_eq!(
+                    session.active().state().title.as_deref(),
+                    Some("HTTPS frame fixture")
+                );
                 Phase::Done
             }
             _ => return Ok(()),
@@ -863,27 +865,6 @@ impl NavigationProbe {
         session.pump_servo();
         Ok(())
     }
-}
-
-fn check_certificate(session: &Session) -> AppResult<()> {
-    check_fingerprint(session, &env::var("SAOLA_TEST_TLS_SHA256")?)
-}
-
-fn check_fingerprint(session: &Session, expected: &str) -> AppResult<()> {
-    let fingerprint = session
-        .active()
-        .view
-        .document_certificate_sha256()
-        .ok_or("missing fingerprint on the HTTPS document")?;
-    assert_eq!(expected.len(), 64);
-    for (index, byte) in fingerprint.iter().enumerate() {
-        let offset = index * 2;
-        assert_eq!(
-            *byte,
-            u8::from_str_radix(&expected[offset..offset + 2], 16)?
-        );
-    }
-    Ok(())
 }
 
 fn save_window(session: &mut Session, path: &std::path::Path) -> AppResult<()> {
@@ -906,7 +887,7 @@ fn read_page_pixel_ratio(view: &WebView, ratio: &Rc<Cell<Option<f64>>>) {
     let ratio = Rc::clone(ratio);
     view.evaluate_javascript("window.devicePixelRatio", move |result| {
         let value = match result {
-            Ok(servo::JSValue::Number(number)) => number,
+            Ok(saola_engine::JSValue::Number(number)) => number,
             _ => f64::NAN,
         };
         ratio.set(Some(value));
@@ -983,13 +964,18 @@ fn check_search_suggestions(
     Ok(())
 }
 
+#[track_caller]
 fn submit_address(session: &mut Session) -> AppResult<Url> {
     session
         .chrome
         .test_key(egui::Key::Enter, egui::Modifiers::NONE);
     match session.chrome_frame().command {
         Some(Command::Navigate(url)) => Ok(url),
-        _ => Err("Enter did not submit the address field".into()),
+        _ => Err(format!(
+            "Enter did not submit the address field at test line {}",
+            std::panic::Location::caller().line()
+        )
+        .into()),
     }
 }
 
@@ -1077,6 +1063,12 @@ impl ApplicationHandler<BrowserEvent> for NavigationProbe {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Winit can deliver another callback while exit is pending. Replaying
+        // a phase that already changed settings can obscure the original error.
+        if self.browser.result.is_err() {
+            event_loop.exit();
+            return;
+        }
         let result = if Instant::now() >= self.deadline {
             Err(format!("native navigation did not finish phase {:?}", self.phase).into())
         } else {
@@ -1090,11 +1082,12 @@ impl ApplicationHandler<BrowserEvent> for NavigationProbe {
         } else {
             self.browser.about_to_wait(event_loop);
             let deadline = match self.phase {
-                Phase::InspectCertificate { opened, .. } => {
+                Phase::InspectHttps { opened, .. } => {
                     self.deadline.min(opened + Duration::from_millis(250))
                 }
                 _ => self.deadline,
             };
+            let deadline = self.checks.deadline().unwrap_or(deadline).min(deadline);
             let wake = match event_loop.control_flow() {
                 ControlFlow::WaitUntil(time) => time.min(deadline),
                 _ => deadline,

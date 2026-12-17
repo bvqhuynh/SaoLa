@@ -6,6 +6,7 @@ import runpy
 import struct
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -66,11 +67,30 @@ class StageToolsTests(unittest.TestCase):
             for name, expected in data["files"].items():
                 self.assertEqual(sha256(kit / name), expected)
 
-    def test_project_comparison_rejects_an_old_pin_version_or_patch(self) -> None:
+    def test_engine_is_pinned_only_in_the_adapter(self) -> None:
+        root = SCRIPTS.parent
+        tag = project_metadata(root)["servo_release"]
+        with (root / "desktop/Cargo.toml").open("rb") as file:
+            shell = tomllib.load(file)
+        with (root / "desktop/engine/Cargo.toml").open("rb") as file:
+            adapter = tomllib.load(file)
+        self.assertIn("saola-engine", shell["dependencies"])
+        for manifest in [shell, *shell.get("target", {}).values()]:
+            self.assertNotIn("servo", manifest.get("dependencies", {}))
+        for manifest in [adapter, *adapter["target"].values()]:
+            dependency = manifest["dependencies"]["servo"]
+            self.assertEqual(dependency["version"], "=" + tag.removeprefix("v"))
+            self.assertEqual(dependency["path"], "../../vendor/servo/components/servo")
+
+    def test_project_comparison_rejects_an_old_pin_version_or_release(self) -> None:
         root = SCRIPTS.parent
         current = project_metadata(root)
         check_project(current, root)
-        for field in ("version", "servo_revision", "servo_patch_sha256", "servo_security_patch_sha256"):
+        self.assertRegex(current["servo_release"], r"^v\d+\.\d+\.\d+$")
+        self.assertRegex(current["servo_revision"], r"^[a-f0-9]{40}$")
+        with self.assertRaisesRegex(ValueError, "patched Servo"):
+            check_project({**current, "servo_patch_sha256": "old"}, root)
+        for field in current:
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
                 check_project({**current, field: "old"}, root)
 

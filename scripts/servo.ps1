@@ -2,11 +2,10 @@ param([Parameter(Mandatory=$true)][ValidateSet('bootstrap','build','run')][strin
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $repo = Join-Path $root 'vendor/servo'
-$pin = Join-Path $root 'servo-revision.txt'
-if (!(Test-Path $pin) -or !(Test-Path $repo)) { throw 'Run fetch-servo.ps1 first' }
-$expected = (Get-Content $pin -Raw).Trim()
-$actual = (git -C $repo rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw 'Servo revision mismatch' }
+. (Join-Path $PSScriptRoot 'servo-release.ps1')
+$release = Get-ServoRelease $root
+Assert-ServoRelease $repo $release
+
 Push-Location $repo
 try {
     switch ($Action) {

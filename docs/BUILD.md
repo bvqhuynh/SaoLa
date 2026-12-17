@@ -15,11 +15,11 @@ On Windows, `scripts/check.ps1` runs the same checks. For native Servo builds on
 
 - Install Git, rustup, uv, and WinGet.
 - Use Visual Studio Installer to install the current MSVC v143 C++ x64/x86 tools, C++ ATL, and a supported Windows SDK. Make LLVM's `clang-cl.exe` and `llvm-lib.exe` available on `PATH`. See the [Servo Windows prerequisites](https://book.servo.org/building/windows.html).
-- Keep the project revision in [servo-revision.txt](../servo-revision.txt). The Servo checkout declares its Rust toolchain in `rust-toolchain.toml` and its Python version in `.python-version`. The upstream `mach` wrapper uses uv to prepare Python dependencies.
+- Pin the official [release tag](../servo-release.txt) and its [full commit](../servo-revision.txt). The Servo checkout declares its Rust toolchain in `rust-toolchain.toml` and its Python version in `.python-version`. The upstream `mach` wrapper uses uv to prepare Python dependencies.
 
 ## Build and run the pinned Servo shell
 
-From the SaoLa root, run the fetch script to prepare `vendor/servo` at the pinned revision.
+For migration from a modified Servo checkout, preserve any pending changes in that separate repository first. The script refuses to overwrite local edits. From the SaoLa root, run the fetch script to prepare `vendor/servo` at the pinned revision.
 
 ```powershell
 .\scripts\fetch-servo.ps1
@@ -32,7 +32,9 @@ $servoRevision = (Get-Content .\servo-revision.txt -Raw).Trim()
 git init vendor/servo
 git -C vendor/servo config core.longpaths true
 git -C vendor/servo remote add origin https://github.com/servo/servo.git
-git -C vendor/servo fetch --depth 1 origin $servoRevision
+$tag = (Get-Content .\servo-release.txt -Raw).Trim()
+git -C vendor/servo fetch --depth 1 origin "refs/tags/${tag}:refs/tags/$tag"
+if ((git -C vendor/servo rev-parse "refs/tags/$tag^{commit}") -ne $servoRevision) { throw 'Unexpected release commit' }
 git -C vendor/servo checkout --detach FETCH_HEAD
 git -C vendor/servo rev-parse HEAD
 ```
@@ -78,7 +80,7 @@ Keep the pinned revision and fixture in Git. The Servo checkout under `vendor/se
 
 ## Build and run SaoLa desktop
 
-Complete the upstream Servo build first so `mach` prepares the native environment and runtime DLLs. From the SaoLa root, run the desktop wrapper. It verifies the Servo revision and applies the [attachment navigation patch](../patches/servo/attachment-navigation.patch) followed by the [document security patch](../patches/servo/document-security.patch). An existing checkout with just the attachment patch receives the second patch automatically. The wrapper computes the expected combined diff in a temporary Git index and rejects any other tracked changes.
+Complete the upstream Servo build first so `mach` prepares the native environment and runtime DLLs. From the SaoLa root, run the desktop wrapper. It checks that the local release tag and HEAD both match the pinned commit and that the vendor working tree is clean.
 
 The wrapper verifies the published SHA3-256 of the pinned SQLite archive and the hash of its amalgamation before building a static Windows x64 library in `.saola` on the first run. SaoLa verifies the linked SQLite version before starting the engine. [SQLite 3.55.0 source release](https://www.sqlite.org/releaselog/3_55_0.html)
 
@@ -87,12 +89,17 @@ The wrapper verifies the published SHA3-256 of the pinned SQLite archive and the
 .\scripts\desktop.ps1 run
 ```
 
-To return the vendor checkout to the upstream source before updating the Servo pin, reverse the patches in this order from the SaoLa root.
+### Updating Servo
 
-```powershell
-git -C vendor/servo apply --reverse -- ../../patches/servo/document-security.patch
-git -C vendor/servo apply --reverse -- ../../patches/servo/attachment-navigation.patch
-```
+Run `./scripts/check-servo.ps1 -Latest` to compare the local release with the latest [official release](https://github.com/servo/servo/releases/latest). This only reads the checkout and the upstream release metadata. Omit the switch for an offline check.
+
+1. Review the release notes, toolchain, public embedding API and servoshell examples. Record the tag and verified commit in `servo-release.txt` and `servo-revision.txt`. Update both exact version requirements in `desktop/engine/Cargo.toml`. Match `stylo_static_prefs` to the release dependency graph and check that Cargo resolves a single copy.
+2. Run `./scripts/fetch-servo.ps1`. Prepare the upstream environment as above. Update the desktop lockfile with `cargo metadata --manifest-path desktop/Cargo.toml --format-version 1 | Out-Null` from the root using the release toolchain. Review the dependency diff.
+3. Adapt the application through the public API. Keep the vendor tree clean. Format only the two desktop packages with `cargo fmt --manifest-path desktop/Cargo.toml -p saola-engine -p saola-desktop`. Using `--all` on the desktop manifest can traverse Servo path dependencies.
+4. Run `./scripts/check-servo.ps1 -Test` on Windows x64 after preparing the native runtime. It builds the locked application and runs runtime, attachment and native window checks separately. A failed group fails the command after the remaining groups have run. Check [current results](STATUS.md) before staging.
+5. Check the Rust workspaces, review security and media dependencies and run strict staging before qualifying a release. Record failures and link upstream fixes. Keep the regression fixtures when an upstream feature is missing.
+
+### Profiles
 
 The default session keeps the library in memory. To keep browser data across launches, pass `--profile` with a directory of your choice. This example uses an ignored directory below the checkout. A saved profile contains browsing history, bookmarks, and Servo storage and cache data. Keep that directory private.
 
@@ -125,13 +132,13 @@ Use **Page zoom** in the toolbar menu to adjust the active tab from 50% to 300%.
 
 Choose **… → History**, **… → Bookmarks**, or the **Library** button to browse and filter saved pages. `Ctrl+H` opens History directly. The toolbar bookmark button and `Ctrl+D` toggle the current page's bookmark. Click **×** beside a history entry to remove that address and its matching closed tabs immediately. Choose **History → Clear history…** and confirm to empty the active profile's History list. Bookmarks, tab navigation, cookies, and site data are managed separately. The toolbar menu opens **About SaoLa** for version information.
 
-Click **HTTP** or **HTTPS** beside the address field to open **Site information** for the active web tab. The popup shows the committed origin and explains the address protocol and permission policy. On HTTPS, select the SHA-256 certificate fingerprint to copy it when available. A warning appears when Servo reports blocking mixed content for the page. Press Escape or click outside to dismiss the popup.
+Click **HTTP** or **HTTPS** beside the address field to open **Site information** for the active web tab. The popup shows the committed origin and explains the address protocol and permission policy. On HTTPS, the popup explains that Servo v0.9.0 does not expose document fingerprints or mixed-content reports. Press Escape or click outside to dismiss the popup.
 
 Choose **… → Settings** to change the interface theme, language, or default search engine. Changes take effect immediately. The defaults are the system theme, English, and DuckDuckGo. Enter a web address to navigate directly or submit search terms to the selected engine. Google and Bing are also available.
 
 The address bar matches titles and URLs from the current profile. Bookmarks appear first, followed by recent history, with one entry per URL. Use Up and Down to highlight an entry, Enter or a click to open it, or Escape to dismiss the list. Matching bookmarks and visits are available with search engine suggestions turned off.
 
-**Show search suggestions** sits below the search engine choices in Settings. It starts off for profiles with no saved choice. When enabled, SaoLa sends eligible search text to the selected engine after a short typing pause. Enter submits the selected search suggestion or the text you typed when no entry is selected.
+**Show search suggestions** sits below the search engine choices in Settings. It defaults to on for profiles with no saved choice. Turn it off to stop sending typed queries before submission. SaoLa keeps a saved choice across restarts. When enabled, SaoLa sends eligible search text to the selected engine after a short typing pause. Enter submits the selected search suggestion or the text you typed when no entry is selected.
 
 Turn off **Save browsing history** to pause new entries in History and discard the list of tabs available to reopen. Manage previous visits with **History → Clear history…**. The history setting applies to the Library and closed-tab list. Servo manages cookies, cache, site storage, and Back and Forward navigation separately.
 
@@ -147,9 +154,11 @@ From the SaoLa root, run the staging action after completing the native prerequi
 .\scripts\desktop.ps1 stage
 ```
 
+**Known blocker in v0.9.0.** Servo renders the direct attachment fixture. The stage command must fail this check, and no validated stage is produced. Use the build command above for local fixture testing.
+
 The action builds the browser, copies the executable and runtime DLLs, and verifies HTML rendering, TLS rejection, attachment handling, profile recovery, profile deletion, and decoding of WAV, AAC, Vorbis, H.264, and VP9. It copies GStreamer binaries and license notices directly from the SDK selected by Servo. Each executable and DLL must have a Windows x64 PE header. The smoke checks run with Windows system paths and the staged DLLs.
 
-On success the command prints the new directory under `.saola/stage`. Open `saola-desktop.exe` there. Keep the executable and DLLs together. `manifest.json` records the version verified by `saola-desktop.exe --version`, the Servo revision, both patch hashes, the GStreamer SDK version, the component group of every native binary, and the SHA-256 of each staged file. `native_runtime.media_file_versions` records the file and product versions advertised in the media DLLs that contain Windows version resources. The manifest uses paths relative to the staged directory, including paths under `GStreamer-licenses`.
+On success the command prints the new directory under `.saola/stage`. Open `saola-desktop.exe` there. Keep the executable and DLLs together. `manifest.json` records the version verified by `saola-desktop.exe --version`, the Servo release tag and revision, the GStreamer SDK version, the component group of every native binary, and the SHA-256 of each staged file. `native_runtime.media_file_versions` records the file and product versions advertised in the media DLLs that contain Windows version resources. The manifest uses paths relative to the staged directory, including paths under `GStreamer-licenses`.
 
 After transferring the directory, run the verifier with Python 3.11 or later. It checks every listed file and the Windows x64 headers, rejects unexpected files and linked entries, and can require the strict media validation recorded in the manifest. Use the manifest SHA-256 printed on the staging machine as the expected value. Obtain that hash separately from the transferred files when checking their integrity.
 
@@ -158,7 +167,7 @@ python .\scripts\stage_manifest.py $stagedDirectory --manifest-sha256 $expectedH
 python .\scripts\stage_manifest.py $stagedDirectory --manifest-sha256 $expectedHash --require-strict-media-shutdown
 ```
 
-When the matching SaoLa checkout is available, add `--check-project` to compare the recorded desktop version, pinned Servo revision and both patch hashes with that checkout. This works before fetching Servo. Keep using the separately obtained manifest digest to check the transferred files. Project metadata alone cannot authenticate a build.
+When the matching SaoLa checkout is available, add `--check-project` to compare the recorded desktop version, pinned Servo revision and release tag with that checkout. This works before fetching Servo. Keep using the separately obtained manifest digest to check the transferred files. Project metadata alone cannot authenticate a build.
 
 The staged build is for local development and testing on Windows x64. It includes the SIL Open Font License for the [bundled Noto Sans font](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notosans). Public packaging still requires a complete third-party notice and dependency review, licensing, and artifact signing.
 
@@ -238,7 +247,7 @@ Set-Location vendor/servo
 .\mach.bat exec --media-stack gstreamer .\.venv\Scripts\python.exe ../../scripts/smoke-desktop.py
 ```
 
-Pass `--tls` to exercise rejection of an untrusted loopback certificate. Pass `--profile-recovery` to verify that a committed visit survives abrupt termination. Pass `--profile-deletion` to test deletion, preservation of an unrelated file, and reopening with empty history. Pass `--attachments` to check attachment navigation and inline rendering with controlled responses. Pass `--media` to decode a generated loopback WAV, synthetic [AAC](../tests/fixtures/m0/silence-aac.m4a) and [Vorbis](../tests/fixtures/m0/silence-vorbis.ogg) silence, and synthetic [H.264](../tests/fixtures/m0/red-h264.mp4) and [VP9](../tests/fixtures/m0/red-vp9.webm) clips. The two video checks read a red pixel from each decoded frame through a canvas and verify the frame dimensions. These checks use temporary test data.
+Pass `--tls` to exercise rejection of an untrusted loopback certificate. Pass `--profile-recovery` to verify that a committed visit survives abrupt termination, localStorage persists only in the saved profile and temporary sessions start empty. Pass `--profile-deletion` to test deletion, preservation of an unrelated file, and reopening with empty history. Pass `--attachments` to check attachment navigation and inline rendering with controlled responses. Pass `--media` to decode a generated loopback WAV, synthetic [AAC](../tests/fixtures/m0/silence-aac.m4a) and [Vorbis](../tests/fixtures/m0/silence-vorbis.ogg) silence, and synthetic [H.264](../tests/fixtures/m0/red-h264.mp4) and [VP9](../tests/fixtures/m0/red-vp9.webm) clips. The two video checks read a red pixel from each decoded frame through a canvas and verify the frame dimensions. These checks use temporary test data.
 
 Pass `--strict-media-shutdown` to run the same media fixtures with GLib criticals treated as fatal in the capture processes.
 
@@ -268,25 +277,44 @@ For the full native navigation test, run this command from the SaoLa root in an 
 .\vendor\servo\.venv\Scripts\python.exe -B scripts/smoke-desktop.py --binary $stagedExecutable --native-navigation
 ```
 
-Only the Windows test binary accepts the harness's temporary CA through `SAOLA_TEST_TLS_ROOT`. The harness leaves the system trust store unchanged. It compares the fingerprint with the generated server certificate, triggers a blocked HTTP fetch from HTTPS, switches tabs, navigates to HTTP, and goes Back. A second HTTPS server presents a different certificate for a cross-origin frame. The test checks the parent fingerprint and warning, then opens the frame as a top-level page. The second server must receive just one request for that file so the test exercises the memory cache. Run `--tls` separately to test rejection of an untrusted certificate by the staged application.
+Only the Windows test binary accepts the harness's temporary CA through `SAOLA_TEST_TLS_ROOT`. The harness leaves the system trust store unchanged. It opens the HTTPS site popup, switches tabs, navigates to HTTP and goes Back. A second HTTPS origin serves an iframe that is later opened as a top-level page. The test requires a single GET across both loads. The public WebView API does not expose the certificate fingerprint or mixed-content diagnostics. Run `--tls` separately to test rejection of an untrusted certificate by the staged application.
 
-For the HTTP-only version of the native navigation test, serve `tests/fixtures/navigation` from the SaoLa root in one terminal.
+### Website rendering and playback
+
+The native harness reports SVG mismatches at the end so that other checks can finish. The native harness builds the Windows test executable with Cargo and runs it beside a temporary copy of the supplied desktop binary's DLLs. Servo discovers its media plugins next to the executable. Running the test directly in Cargo's `deps` directory can leave `playbin3` unavailable. Use a trusted stage built from the same checkout. The harness leaves the stage intact and uses a temporary GStreamer registry.
+
+The native test covers tab closure, profile persistence, origin separation, permission denial, file-picker dismissal, WebCrypto P-521 and reload after a simulated WebView crash. It also opens [the content fixture](../tests/fixtures/navigation/content.html) at 100% and 125% page zoom. The test checks two lines of Vietnamese text, a responsive PNG loaded after an `IntersectionObserver` visibility callback, an inline SVG chart with a CSS stroke, an unfilled path, a transparent overlay, a shaded interval and a fading gradient referenced from CSS, page painting during toolbar redraws, real wheel input and a marker updated by 16 animation callbacks.
+
+The fixture also starts with a blue line chart. The native test clicks the **Nến** button to replace the line with grouped SVG paths. It checks the body and wick of each rising, falling and unchanged candle at both zoom levels. To inspect the result manually, click **Nến** on the loopback page and look for green, red and gray candles.
+
+Each silent 1280 × 720 clip contains 45 frames at 24 fps. A white stripe moves 24 source pixels per frame. The test samples a row in Servo's offscreen framebuffer and counts distinct forward positions. It requires at least 30 positions, red, green and blue in sequence, and playback completion for both codecs. These samples include readback overhead and do not measure the monitor's presentation rate. To show the counts and longest observed intervals, run the native command above with `RUST_TEST_NOCAPTURE=1`.
+
+The native harness serves [updates.html](../tests/fixtures/navigation/updates.html) over loopback with HTTP byte range support for the seek test. It checks ten painted samples before and after JavaScript changes attributes, classes, inline declarations, inherited colors, custom properties, children, HTML, Canvas and a PNG source. One SVG must remain red until a separate stylesheet edit turns it green. The fixtures also check that the helper preserves the authored SVG paint attributes and inline style values.
+
+The same fixture plays an eight-second H.264 clip with a muted AAC track. It pauses after the first half second, seeks to four seconds and checks the time and green frame. After opening and closing another tab it verifies the paused image, resumes playback and requires a blue final frame and the ended event. This test does not measure audio output or synchronization.
+
+For a manual check, start a loopback server from the SaoLa root.
 
 ```powershell
 python -m http.server 8765 --bind 127.0.0.1 --directory tests/fixtures/navigation
 ```
 
-In a second terminal at the SaoLa root, run the test against that fixture. The test opens its own native window and creates a temporary directory to exercise profile persistence and tab closure. It checks origin separation with `127.0.0.1` and `localhost` on the same port, verifies that the app dismisses a file-picker request, denies a simulated geolocation request, signs and verifies a message with WebCrypto P-521, and verifies Reload after a synthetic WebView crash notification.
+Open either URL with the staged application. Click the video to play, then scroll after playback ends. The title changes to **Animation complete** and a purple square appears at the top left.
 
 ```powershell
-$env:SAOLA_NAVIGATION_FIXTURE = 'http://127.0.0.1:8765/index.html'
-.\scripts\desktop.ps1 test -Arguments @('--', '--include-ignored')
+& $stagedExecutable 'http://127.0.0.1:8765/content.html?vp9'
+& $stagedExecutable 'http://127.0.0.1:8765/content.html?mp4'
 ```
 
-Run Clippy for the native desktop crate with warnings treated as errors.
+To regenerate the clips, put the full GStreamer SDK with `x264enc`, `voaacenc` and `vp9enc` on `PATH` and run `python -B tests/fixtures/generate_motion.py`. The generated clips are already included in the repository.
+
+### Additional checks
+
+Run the desktop workspace unit tests and Clippy with warnings treated as errors.
 
 ```powershell
-.\scripts\desktop.ps1 clippy -Arguments @('--all-targets', '--no-deps', '--', '-D', 'warnings')
+.\scripts\desktop.ps1 test -Arguments @('--workspace')
+.\scripts\desktop.ps1 clippy -Arguments @('--workspace', '--all-targets', '--no-deps', '--', '-D', 'warnings')
 ```
 
 Run the portable stage tooling tests with Python 3.11 or later.

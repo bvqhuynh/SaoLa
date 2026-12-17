@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
-use servo::{
-    Code, DevicePoint, ImeEvent, InputEvent, Key, KeyState, KeyboardEvent, Location, Modifiers,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
-    NamedKey, WebView, WheelDelta, WheelEvent, WheelMode,
+use saola_engine::{
+    Code, CompositionEvent, CompositionState, DevicePoint, ImeEvent, InputEvent, Key, KeyState,
+    KeyboardEvent, Location, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, WebView, WheelDelta, WheelEvent, WheelMode,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{
@@ -35,16 +35,9 @@ impl PageInput {
         )
     }
 
-    pub fn set_viewport(&mut self, rect: egui::Rect, scale: f64) -> PhysicalSize<u32> {
-        let left = (f64::from(rect.left()) * scale).round();
-        let top = (f64::from(rect.top()) * scale).round();
-        let right = (f64::from(rect.right()) * scale).round();
-        let bottom = (f64::from(rect.bottom()) * scale).round();
-        self.origin = PhysicalPosition::new(left, top);
-        self.size = PhysicalSize::new(
-            (right - left).max(1.0) as u32,
-            (bottom - top).max(1.0) as u32,
-        );
+    pub fn set_viewport(&mut self, rect: egui::epaint::ViewportInPixels) -> PhysicalSize<u32> {
+        self.origin = PhysicalPosition::new(f64::from(rect.left_px), f64::from(rect.top_px));
+        self.size = PhysicalSize::new(rect.width_px.max(1) as u32, rect.height_px.max(1) as u32);
         self.size
     }
 
@@ -100,18 +93,21 @@ impl PageInput {
                 let Some(position) = self.position else {
                     return;
                 };
-                let (x, y, mode) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (
-                        f64::from(*x) * 76.0,
-                        f64::from(*y) * 76.0,
-                        WheelMode::DeltaLine,
-                    ),
-                    MouseScrollDelta::PixelDelta(delta) => {
-                        (delta.x, delta.y, WheelMode::DeltaPixel)
+                // Match desktop servoshell. Line ticks have already been
+                // converted to pixels before the DOM receives the wheel event.
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        (f64::from(*x) * 76.0, f64::from(*y) * 76.0)
                     }
+                    MouseScrollDelta::PixelDelta(delta) => (delta.x, delta.y),
                 };
                 view.notify_input_event(InputEvent::Wheel(WheelEvent::new(
-                    WheelDelta { x, y, z: 0.0, mode },
+                    WheelDelta {
+                        x,
+                        y,
+                        z: 0.0,
+                        mode: WheelMode::DeltaPixel,
+                    },
                     self.point(position).into(),
                     modifiers(self.modifiers),
                 )));
@@ -124,13 +120,22 @@ impl PageInput {
                 view.notify_input_event(InputEvent::Keyboard(keyboard(event, self.modifiers)));
             }
             WindowEvent::Ime(ime) if !chrome_consumed && view.focused() => {
-                let event = match ime {
-                    Ime::Preedit(text, range) => ImeEvent::Update(text.clone(), *range),
-                    Ime::Commit(text) => ImeEvent::Commit(text.clone()),
-                    Ime::Disabled => ImeEvent::Dismissed,
-                    Ime::Enabled => return,
+                let compose = |state, data| {
+                    view.notify_input_event(InputEvent::Ime(ImeEvent::Composition(
+                        CompositionEvent { state, data },
+                    )));
                 };
-                view.notify_input_event(InputEvent::Ime(event));
+                match ime {
+                    Ime::Enabled => compose(CompositionState::Start, String::new()),
+                    Ime::Preedit(text, _) => compose(CompositionState::Update, text.clone()),
+                    Ime::Commit(text) => {
+                        compose(CompositionState::Update, text.clone());
+                        compose(CompositionState::End, text.clone());
+                    }
+                    Ime::Disabled => {
+                        view.notify_input_event(InputEvent::Ime(ImeEvent::Dismissed));
+                    }
+                }
             }
             WindowEvent::Focused(false) => {
                 if let Some(position) = self.position {
@@ -272,4 +277,23 @@ fn keyboard(event: &KeyEvent, state: ModifiersState) -> KeyboardEvent {
         event.repeat,
         false,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fractional_dpi_input_matches_the_clipped_page_pixels() {
+        let mut input = PageInput::default();
+        let rect = egui::Rect::from_min_max(egui::pos2(3.6, 85.2), egui::pos2(801.0, 605.0));
+        let viewport = egui::epaint::ViewportInPixels::from_points(&rect, 1.25, [1000, 750]);
+        assert_eq!(input.set_viewport(viewport), PhysicalSize::new(995, 643));
+        let inside = |x, y| input.contains(input.point(PhysicalPosition::new(x, y)));
+        assert!(!inside(5.0, 106.0));
+        assert!(inside(5.0, 107.0));
+        assert!(inside(999.0, 749.0));
+        assert!(!inside(1000.0, 749.0));
+        assert!(!inside(999.0, 750.0));
+    }
 }

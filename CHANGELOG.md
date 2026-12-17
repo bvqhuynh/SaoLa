@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Search
+
+- Enable search suggestions by default for profiles without a saved choice. Turn off **Show search suggestions** in Settings to stop sending queries while typing. Existing opt-outs are preserved.
+
+### Engine
+
+- Use the official Servo v0.9.0 release through the new `saola-engine` adapter. Check the tag and commit before building and show the release in About.
+- Retire the four local engine patches. The site popup now explains when document certificate and mixed-content details are unavailable. Attachment handling remains a release blocker.
+- Add a release checker and native tests for DOM, SVG, Canvas and PNG updates, video seeking, switching tabs and resuming playback.
+
+### Website rendering
+
+- Restore chart lines, transparent overlays, fading gradients and colored candlesticks on unmodified Servo v0.9.0. Refresh inline SVG paint after DOM and stylesheet changes through the SaoLa adapter.
+
+- Enable Servo's `IntersectionObserver` so sites that depend on it can finish starting up and load visible images.
+- Reuse the last Servo frame when only the browser interface changes. Servo's refresh driver now schedules page animation without a second 16 ms browser timer.
+- Use the same physical pixel bounds for the displayed page and pointer input at fractional display scales.
+- Report mouse wheel distances in pixels after converting line ticks. Preserve trackpad pixel deltas.
+- Exercise Vietnamese text wrapping, PNG scaling, scrolling, animation and moving VP9 and H.264 video in the Windows native test.
+
+## 0.1.0-beta.0
+
 ### Fixed
 
 - When a settings write fails, the toolbar keeps an **Unsaved changes** shortcut visible after Settings closes. **Retry saving** writes the current choices without requiring a change to history or suggestion preferences.

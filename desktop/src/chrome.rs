@@ -8,7 +8,7 @@ use egui::{
 use egui_glow::EguiGlow;
 use euclid::default::{Point2D, Rect as PixelRect, Size2D};
 use saola_core::{LoadState, Tab, TabId};
-use servo::{OffscreenRenderingContext, RenderingContext, WindowRenderingContext};
+use saola_engine::{OffscreenRenderingContext, RenderingContext, WindowRenderingContext};
 use url::Url;
 use winit::event::{Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -57,7 +57,7 @@ pub enum Command {
 }
 
 pub struct ChromeOutput {
-    pub page: Rect,
+    pub page: egui::epaint::ViewportInPixels,
     pub command: Option<Command>,
     pub keyboard_in_chrome: bool,
     pub record_history: bool,
@@ -71,8 +71,6 @@ pub struct ChromeState<'a> {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub can_reopen_tab: bool,
-    pub certificate_sha256: Option<[u8; 32]>,
-    pub blocked_mixed_content: bool,
     pub page_zoom: u16,
 }
 
@@ -395,7 +393,7 @@ impl Chrome {
                         }
                         ui.add_space(3.0);
                         if let Some(address) = &web_address {
-                            site_information(ui, address, &state, text);
+                            site_information(ui, address, text);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let menu = icons::button(ui, Icon::Menu, text.menu, true, false);
@@ -636,8 +634,14 @@ impl Chrome {
             window.request_redraw();
         }
         self.focus_address_next = focus_requested && !self.address_focused;
+        // Match the rounding and clipping used by the page's paint callback.
+        let screen = window.inner_size();
         ChromeOutput {
-            page,
+            page: egui::epaint::ViewportInPixels::from_points(
+                &page,
+                self.gui.egui_ctx.pixels_per_point(),
+                [screen.width, screen.height],
+            ),
             command,
             record_history: next_preferences.record_history,
             keyboard_in_chrome: self.address_focused
@@ -657,7 +661,7 @@ impl Chrome {
     }
 }
 
-fn site_information(ui: &mut egui::Ui, address: &Url, state: &ChromeState<'_>, text: &Text) {
+fn site_information(ui: &mut egui::Ui, address: &Url, text: &Text) {
     let (protocol, description) = if address.scheme() == "https" {
         ("HTTPS", text.https_description)
     } else {
@@ -676,26 +680,8 @@ fn site_information(ui: &mut egui::Ui, address: &Url, state: &ChromeState<'_>, t
             ui.label(RichText::new(address.origin().ascii_serialization()).strong())
                 .on_hover_text(address.as_str());
             ui.label(description);
-            if state.blocked_mixed_content {
-                ui.colored_label(ui.visuals().warn_fg_color, text.blocked_mixed_content);
-            }
             if address.scheme() == "https" {
-                ui.separator();
-                ui.strong(text.certificate_fingerprint);
-                if let Some(digest) = state.certificate_sha256 {
-                    use std::fmt::Write;
-                    let mut fingerprint = String::with_capacity(64);
-                    for byte in digest {
-                        write!(fingerprint, "{byte:02X}").unwrap();
-                    }
-                    ui.add(
-                        egui::Label::new(RichText::new(fingerprint).monospace())
-                            .wrap()
-                            .selectable(true),
-                    );
-                } else {
-                    ui.weak(text.certificate_unavailable);
-                }
+                ui.weak(text.security_details_unavailable);
             }
             ui.separator();
             ui.label(text.site_permissions);
@@ -926,9 +912,8 @@ fn about_dialog(context: &egui::Context, text: &Text) -> bool {
         ui.heading(text.about);
         ui.add_space(6.0);
         ui.label(format!("{} {}", text.version, env!("CARGO_PKG_VERSION")));
-        let revision = include_str!("../../servo-revision.txt").trim();
-        ui.label(format!("Servo {}", &revision[..12]))
-            .on_hover_text(revision);
+        ui.label(format!("Servo {}", saola_engine::RELEASE))
+            .on_hover_text(saola_engine::REVISION);
         ui.add_space(16.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.button(text.close).clicked()

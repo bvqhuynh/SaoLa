@@ -1,25 +1,22 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $repo = Join-Path $root 'vendor/servo'
-$pin = Join-Path $root 'servo-revision.txt'
-if (!(Test-Path $repo)) {
+. (Join-Path $PSScriptRoot 'servo-release.ps1')
+$release = Get-ServoRelease $root
+$source = 'https://github.com/servo/servo.git'
+if (!(Test-Path -LiteralPath $repo)) {
     New-Item -ItemType Directory -Force (Split-Path $repo) | Out-Null
-    git clone https://github.com/servo/servo.git $repo
-    if ($LASTEXITCODE -ne 0) { throw 'Servo clone failed' }
-}
-if (!(Test-Path (Join-Path $repo '.git'))) { throw 'Expected Servo Git checkout' }
-$dirty = git -C $repo status --porcelain
-if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Servo checkout is not clean or cannot be inspected' }
-if (Test-Path $pin) {
-    $rev = (Get-Content $pin -Raw).Trim()
-    if ($rev -notmatch '^[0-9a-f]{40}$') { throw 'Invalid revision pin' }
-    git -C $repo fetch origin $rev
-    if ($LASTEXITCODE -ne 0) { throw 'Servo fetch failed' }
-    git -C $repo checkout --detach $rev
-    if ($LASTEXITCODE -ne 0) { throw 'Servo checkout failed' }
+    git clone -c core.longpaths=true --no-checkout --depth=1 --branch $release.Tag $source $repo
+    if ($LASTEXITCODE) { throw 'Servo release clone failed' }
 } else {
-    $rev = (git -C $repo rev-parse HEAD).Trim()
-    if ($LASTEXITCODE -ne 0 -or $rev -notmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve revision' }
-    Set-Content -Path $pin -Value $rev -Encoding ascii
+    Assert-CleanServo $repo
+    $tag = "refs/tags/$($release.Tag)"
+    git -C $repo fetch --depth=1 --no-tags $source "${tag}:${tag}"
+    if ($LASTEXITCODE) { throw 'Servo tag fetch failed' }
 }
-Write-Host "Servo revision: $rev"
+$commit = git -C $repo rev-parse --verify "refs/tags/$($release.Tag)^{commit}"
+if ($LASTEXITCODE -or $commit -cne $release.Revision) { throw 'Refusing to check out an unexpected Servo commit' }
+git -C $repo checkout --detach $commit
+if ($LASTEXITCODE) { throw 'Servo checkout failed' }
+Assert-ServoRelease $repo $release
+Write-Host "Servo $($release.Tag) ($commit)"

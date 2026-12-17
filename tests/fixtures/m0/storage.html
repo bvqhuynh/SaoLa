@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Profile storage</title>
+<style>body { background: red }</style>
+<body>
+<script>
+  const previous = localStorage.getItem("probe");
+  localStorage.setItem("probe", "saved");
+  document.body.style.background = previous === null ? "blue" : previous === "saved" ? "green" : "red";
+</script>
+</body>
+</html>

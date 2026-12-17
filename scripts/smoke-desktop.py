@@ -130,7 +130,7 @@ def fixture_authority(directory: Path) -> tuple[x509.Name, ec.EllipticCurvePriva
 
 def fixture_context(
     directory: Path, authority: tuple[x509.Name, ec.EllipticCurvePrivateKey] | None = None,
-) -> tuple[ssl.SSLContext, str]:
+) -> ssl.SSLContext:
     key = ec.generate_private_key(ec.SECP256R1())
     now = datetime.now(timezone.utc)
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "127.0.0.1")])
@@ -156,7 +156,7 @@ def fixture_context(
     ))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate_path, key_path)
-    return context, certificate.fingerprint(hashes.SHA256()).hex()
+    return context
 
 
 def capture(
@@ -180,7 +180,7 @@ def capture(
 
 
 def test_untrusted_tls(binary: Path, handler, output: Path) -> None:
-    context, _ = fixture_context(output)
+    context = fixture_context(output)
     with UntrustedTlsServer(handler, context) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -197,9 +197,61 @@ def test_untrusted_tls(binary: Path, handler, output: Path) -> None:
     print("SaoLa rejected the untrusted loopback certificate")
 
 
-def test_native_navigation(output: Path) -> None:
+def prepare_native_tests(binary: Path, output: Path) -> Path:
+    # Servo loads its Windows media plugins next to the process executable.
+    # Cargo's deps directory has no plugin bundle. Test the selected runtime
+    # without modifying it or mixing in plugins installed on the host.
+    if not (binary.parent / "gstplayback.dll").is_file():
+        raise SystemExit("Native navigation needs a desktop build with GStreamer DLLs beside it")
+    build = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command",
+         "./scripts/desktop.ps1 test -Arguments @('--no-run','--message-format=json-render-diagnostics')"],
+        cwd=ROOT, check=True, stdout=subprocess.PIPE, encoding="utf-8",
+    )
+    executables = []
+    for line in build.stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        message = json.loads(line)
+        if (message.get("reason") == "compiler-artifact" and message.get("executable")
+                and message["target"]["name"] == "saola-desktop" and message["profile"]["test"]):
+            executables.append(Path(message["executable"]))
+    if len(executables) != 1:
+        raise SystemExit("Expected a single SaoLa desktop test executable")
+    bundle = output / "native"
+    bundle.mkdir()
+    for dll in binary.parent.glob("*.dll"):
+        shutil.copyfile(dll, bundle / dll.name)
+    tests = bundle / "saola-tests.exe"
+    shutil.copyfile(executables[0], tests)
+    return tests
+
+
+class NavigationFixture(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        # Servo requests the rest of the file from each new seek offset.
+        requested = self.headers.get("Range")
+        if self.path != "/seek.mp4" or not requested:
+            return super().do_GET()
+        data = (Path(self.directory) / "seek.mp4").read_bytes()
+        offset = requested.removeprefix("bytes=").removesuffix("-")
+        if not offset.isdecimal() or requested != f"bytes={offset}-" or int(offset) >= len(data):
+            self.send_error(416)
+            return
+        start = int(offset)
+        self.send_response(206)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(len(data) - start))
+        self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+        self.end_headers()
+        self.wfile.write(data[start:])
+
+
+def test_native_navigation(binary: Path, output: Path) -> None:
+    tests = prepare_native_tests(binary, output)
     navigation = FIXTURE.parent / "navigation"
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=navigation)
+    handler = functools.partial(NavigationFixture, directory=navigation)
     frame_requests = []
 
     class CachedFrame(http.server.SimpleHTTPRequestHandler):
@@ -211,20 +263,23 @@ def test_native_navigation(output: Path) -> None:
 
     frame_handler = functools.partial(CachedFrame, directory=navigation)
     authority = fixture_authority(output)
-    context, fingerprint = fixture_context(output, authority)
+    context = fixture_context(output, authority)
     frame_dir = output / "frame"
     frame_dir.mkdir()
-    frame_context, frame_fingerprint = fixture_context(frame_dir, authority)
+    frame_context = fixture_context(frame_dir, authority)
     with LoopbackServer(handler) as plain, LoopbackServer(handler) as secure, LoopbackServer(frame_handler) as frame:
         secure.socket = context.wrap_socket(secure.socket, server_side=True)
         frame.socket = frame_context.wrap_socket(frame.socket, server_side=True)
-        environment = dict(os.environ)
+        environment = {k: v for k, v in os.environ.items() if not k.upper().startswith(("GST_", "GSTREAMER_"))}
+        system = Path(os.environ["SystemRoot"])
         environment.update(
+            PATH=os.pathsep.join((str(system / "System32"), str(system))),
+            GST_PLUGIN_PATH_1_0="",
+            GST_PLUGIN_SYSTEM_PATH_1_0="",
+            GST_REGISTRY_1_0=str(output / "native-registry.bin"),
             SAOLA_NAVIGATION_FIXTURE=f"http://127.0.0.1:{plain.server_port}/index.html",
             SAOLA_TEST_TLS_URL=f"https://127.0.0.1:{secure.server_port}/next.html",
             SAOLA_TEST_TLS_ROOT=str(output / "test-ca.pem"),
-            SAOLA_TEST_TLS_SHA256=fingerprint,
-            SAOLA_TEST_FRAME_SHA256=frame_fingerprint,
             SAOLA_TEST_FRAME_PORT=str(frame.server_port),
         )
         servers = (plain, secure, frame)
@@ -233,9 +288,8 @@ def test_native_navigation(output: Path) -> None:
             thread.start()
         try:
             subprocess.run(
-                ["pwsh", "-NoProfile", "-Command",
-                 "./scripts/desktop.ps1 test -Arguments @('--','--include-ignored','--test-threads=1')"],
-                cwd=ROOT, env=environment, check=True,
+                [tests, "--include-ignored", "--test-threads=1"],
+                cwd=output, env=environment, check=True,
             )
         finally:
             for server in servers:
@@ -244,7 +298,9 @@ def test_native_navigation(output: Path) -> None:
                 thread.join()
     if frame_requests != ["GET"]:
         raise SystemExit("Expected one HTTPS frame request followed by a cached top-level navigation")
-    print("SaoLa verified document fingerprints and mixed-content blocks across tabs, history and cached HTTPS frames")
+    print("SaoLa verified Vietnamese text, PNG scaling, SVG chart paint, H.264 and VP9 motion, scrolling and animation")
+    print("SaoLa verified DOM, CSS, SVG, Canvas and PNG updates, paused seek, tab switching and playback completion")
+    print("SaoLa verified HTTPS site information, tabs, history and cached cross-origin frames")
 
 
 def visited_pages(profile: Path) -> set[str]:
@@ -253,6 +309,20 @@ def visited_pages(profile: Path) -> set[str]:
     except FileNotFoundError:
         return set()
     return {page["url"] for page in json.loads(library)["history"]}
+
+
+def test_site_storage(binary: Path, address: str, output: Path) -> None:
+    saved = output / "storage-profile"
+    empty = (0, 0, 255)
+    restored = (0, 128, 0)
+    # Keep the same origin across launches. Only a managed profile may persist.
+    for index, (profile, expected) in enumerate([
+        (None, empty), (None, empty), (saved, empty), (saved, restored), (None, empty),
+    ]):
+        pixel = capture(binary, address, output / f"storage-{index}.png", profile)
+        if pixel != expected:
+            raise SystemExit(f"Unexpected localStorage state on launch {index + 1}: {pixel}")
+    print("SaoLa isolated temporary storage and restored the managed profile's localStorage")
 
 
 def test_profile_recovery(binary: Path, address: str, output: Path, check_deletion_lock: bool) -> None:
@@ -522,6 +592,7 @@ def test_attachment_navigation(binary: Path, output: Path) -> None:
             if inline != (60, 90, 120):
                 raise SystemExit(f"The inline attachment control did not render: {inline}")
 
+            failures = []
             for route in ("attachment", "redirect", "duplicate"):
                 path = output / f"blocked-{route}.png"
                 result = subprocess.run(
@@ -530,7 +601,7 @@ def test_attachment_navigation(binary: Path, output: Path) -> None:
                 )
                 if (result.returncode == 0 or path.exists()
                         or "Navigation stopped before a page could be captured." not in result.stderr):
-                    raise SystemExit(f"The browser did not stop the {route} navigation")
+                    failures.append(route)
 
             frame_blank = capture(binary, f"{origin}/frame-blank", output / "frame-blank.png")
             frame_inline = capture(binary, f"{origin}/frame-inline", output / "frame-inline.png")
@@ -539,7 +610,9 @@ def test_attachment_navigation(binary: Path, output: Path) -> None:
             for route in ("frame-attachment", "frame-cross-attachment"):
                 rendered = capture(binary, f"{origin}/{route}", output / f"{route}.png")
                 if rendered != frame_blank:
-                    raise SystemExit(f"The {route} iframe differed from the blank control")
+                    failures.append(route)
+            if failures:
+                raise SystemExit(f"Attachment navigation failed for {', '.join(failures)}")
         finally:
             server.shutdown()
             thread.join()
@@ -577,6 +650,7 @@ def main() -> None:
                 rendered = capture(binary, address, output / "fixture.png")
                 if args.profile_recovery:
                     test_profile_recovery(binary, address, output, args.profile_deletion)
+                    test_site_storage(binary, f"http://127.0.0.1:{server.server_port}/storage.html", output)
                 if args.profile_deletion:
                     test_profile_deletion(binary, address, output)
             finally:
@@ -588,7 +662,7 @@ def main() -> None:
         if args.tls:
             test_untrusted_tls(binary, handler, output)
         if args.native_navigation:
-            test_native_navigation(output)
+            test_native_navigation(binary, output)
         if args.attachments:
             test_attachment_navigation(binary, output)
         if args.media or args.strict_media_shutdown:

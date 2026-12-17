@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Loading updates</title>
+<style>
+  body { margin: 0; background: white; color: red }
+  section { display: flex; --ink: green }
+  svg, canvas, img, span { width: 40px; height: 40px }
+  span { background: red }
+  .changed rect { fill: green }
+  button { display: block; width: 320px; height: 40px }
+  video { display: block; width: 320px; height: 180px }
+</style>
+<style id="rules">#rule rect { fill: red }</style>
+<section>
+  <svg><g><rect width="40" height="40" fill="red"/></g></svg>
+  <svg><g><rect width="40" height="40" fill="red"/></g></svg>
+  <svg><g><rect width="40" height="40" fill="red"/></g></svg>
+  <svg><g><rect width="40" height="40" style="fill:currentColor"/></g></svg>
+  <svg><g><rect width="40" height="40" fill="red"/></g></svg>
+  <svg id="rule"><g><rect width="40" height="40"/></g></svg>
+  <svg><rect width="40" height="40" fill="var(--accent, red)"/></svg>
+  <span></span><canvas width="40" height="40"></canvas><img alt="PNG">
+</section>
+<button disabled>Update DOM</button>
+<video src="seek.mp4" preload="auto" muted playsinline></video>
+<script>
+  const button = document.querySelector("button");
+  const video = document.querySelector("video");
+  const canvas = document.querySelector("canvas");
+  const image = document.querySelector("img");
+  const pen = canvas.getContext("2d");
+  function paint(color) {
+    pen.fillStyle = color;
+    pen.fillRect(0, 0, canvas.width, canvas.height);
+    image.src = canvas.toDataURL();
+  }
+  function ready() {
+    if (!image.naturalWidth || video.readyState < 2 || !button.disabled) return;
+    if (video.duration < 7.9 || video.videoWidth !== 640 || video.videoHeight !== 360) {
+      document.title = "Media metadata failed";
+      return;
+    }
+    button.disabled = false;
+    document.title = "Initial colors";
+  }
+  image.onload = ready;
+  video.onloadeddata = ready;
+  video.onerror = () => document.title = "Media load failed";
+  video.onended = () => document.title = "Playback complete";
+  paint("red");
+  button.onclick = () => {
+    const rects = document.querySelectorAll("rect");
+    rects[0].setAttribute("fill", "green");
+    rects[1].parentElement.setAttribute("class", "changed");
+    rects[2].style.fill = "var(--ink)";
+    document.querySelector("section").style.color = "green";
+    document.querySelector("section").style.setProperty("--accent", "green");
+    rects[4].parentElement.replaceChildren(rects[0].cloneNode(true));
+    document.querySelector("span").style.background = "green";
+    paint("green");
+    button.textContent = "Update stylesheet";
+    document.title = "DOM changed";
+    button.onclick = () => {
+      if (rects[2].style.fill !== "var(--ink)" || rects[3].style.fill.toLowerCase() !== "currentcolor" ||
+          rects[6].getAttribute("fill") !== "var(--accent, red)") {
+        document.title = "SVG authored paint preservation failed";
+        return;
+      }
+      document.getElementById("rules").textContent = "#rule rect { fill: green }";
+      button.textContent = "Play and seek";
+      document.title = "Styles changed";
+      button.onclick = () => {
+        button.onclick = null;
+        video.ontimeupdate = () => {
+          if (video.currentTime < 0.5) return;
+          video.ontimeupdate = null;
+          video.pause();
+          video.onseeked = () => {
+            video.onseeked = null;
+            document.title = video.paused && Math.abs(video.currentTime - 4) < 0.5
+              ? "Seek complete" : "Seek position failed";
+            button.textContent = "Resume";
+            button.onclick = () => {
+              document.title = "Resuming";
+              video.play().then(() => {
+                if (!video.ended) document.title = "Playing after seek";
+              }).catch(() => document.title = "Resume failed");
+            };
+          };
+          video.currentTime = 4;
+        };
+        video.play().catch(() => document.title = "Play failed");
+      };
+    };
+  };
+</script>
+</html>

@@ -57,7 +57,7 @@ impl Default for Preferences {
             theme: ThemeMode::default(),
             language: Language::default(),
             search_engine: SearchEngine::default(),
-            search_suggestions: false,
+            search_suggestions: true,
             record_history: true,
         }
     }
@@ -166,6 +166,7 @@ mod tests {
         let path = directory.path().join("settings.json");
         let mut settings = Settings::open(Some(path.clone()));
         assert_eq!(settings.preferences(), Preferences::default());
+        assert!(settings.preferences().search_suggestions);
         assert_eq!(
             settings.preferences().search_engine,
             SearchEngine::DuckDuckGo
@@ -175,7 +176,7 @@ mod tests {
             theme: ThemeMode::Dark,
             language: Language::Vietnamese,
             search_engine: SearchEngine::Bing,
-            search_suggestions: true,
+            search_suggestions: false,
             record_history: false,
         };
         settings.update(changed);
@@ -192,13 +193,13 @@ mod tests {
     }
 
     #[test]
-    fn preferences_without_a_suggestions_choice_use_the_private_default()
-    -> Result<(), serde_json::Error> {
+    fn preferences_without_a_suggestions_choice_enable_suggestions() -> Result<(), serde_json::Error>
+    {
         let preferences: Preferences =
             serde_json::from_str(r#"{"theme":"dark","search_engine":"bing"}"#)?;
         assert_eq!(preferences.theme, ThemeMode::Dark);
         assert_eq!(preferences.search_engine, SearchEngine::Bing);
-        assert!(!preferences.search_suggestions);
+        assert!(preferences.search_suggestions);
         assert!(preferences.record_history);
         Ok(())
     }
@@ -214,6 +215,7 @@ mod tests {
             settings.preferences(),
             Preferences {
                 record_history: false,
+                search_suggestions: false,
                 ..Preferences::default()
             }
         );

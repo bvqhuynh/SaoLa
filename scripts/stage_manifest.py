@@ -21,18 +21,18 @@ def sha256(path: Path) -> str:
 
 
 def project_metadata(root: Path) -> dict[str, str]:
-    patches = root / "patches" / "servo"
     with (root / "desktop" / "Cargo.toml").open("rb") as cargo:
         version = tomllib.load(cargo)["package"]["version"]
     return {
         "version": version,
         "servo_revision": (root / "servo-revision.txt").read_text(encoding="ascii").strip(),
-        "servo_patch_sha256": sha256(patches / "attachment-navigation.patch"),
-        "servo_security_patch_sha256": sha256(patches / "document-security.patch"),
+        "servo_release": (root / "servo-release.txt").read_text(encoding="ascii").strip(),
     }
 
 
 def check_project(manifest: dict, root: Path) -> None:
+    if any(field.startswith("servo_") and field.endswith("patch_sha256") for field in manifest):
+        raise ValueError("Stage declares a patched Servo engine")
     for field, expected in project_metadata(root).items():
         if manifest.get(field) != expected:
             raise ValueError(f"Stage differs from this checkout: {field}")
@@ -159,7 +159,7 @@ def main() -> None:
     parser.add_argument("--manifest-sha256", help="Expected SHA-256 obtained separately from the stage")
     parser.add_argument("--require-strict-media-shutdown", action="store_true", help="Require the strict validation flag")
     parser.add_argument("--media-inputs", type=Path, help="Compare the Windows media candidate with its build tree")
-    parser.add_argument("--check-project", action="store_true", help="Compare the version, Servo pin and patches with this checkout")
+    parser.add_argument("--check-project", action="store_true", help="Compare the version, Servo release and commit with this checkout")
     args = parser.parse_args()
     expected_digest = args.manifest_sha256
     if expected_digest is not None:
@@ -170,7 +170,7 @@ def main() -> None:
         manifest, digest = verify_stage(args.folder, expected_digest, args.require_strict_media_shutdown)
         if args.check_project:
             check_project(manifest, Path(__file__).resolve().parents[1])
-            print("Matched the desktop version, Servo revision and both patch hashes")
+            print("Matched the desktop version, Servo release and commit")
         if args.media_inputs is not None:
             with Path(__file__).with_name("windows-media-inputs.toml").open("rb") as file:
                 libraries, notices = check_media_inputs(manifest, args.media_inputs, tomllib.load(file))

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<title>Loading content</title>
+<style>
+  body { margin: 0; min-height: 200vh; background: white; color: black; font: 20px/32px sans-serif }
+  p { margin: 0; width: 280px }
+  span { white-space: nowrap }
+  img { display: block; width: 50%; height: 32px }
+  video { display: block; width: 240px; height: 135px }
+  .chart { position: absolute; left: 260px; top: 100px; color: #1264ce }
+  .chart .area { fill: url(#price) }
+  .chart .capture { fill: transparent }
+  .chart .interval { fill: #dce8fa }
+  .chart .series { fill: none; stroke: currentColor; stroke-width: 6px }
+  .chart .fade { stop-color: #dc2440; stop-opacity: 0 }
+  #quotes { position: absolute; left: 250px; top: 170px }
+  #quotes .up { color: #168057 }
+  #quotes .down { color: #c43c44 }
+  #quotes .flat { color: #687b8c }
+  #quotes .body { fill: currentColor }
+  #quotes .wick { fill: none; stroke: currentColor; stroke-width: 4px }
+  #switch { position: absolute; left: 250px; top: 240px; width: 90px; height: 30px }
+  #marker { position: fixed; top: 0; left: 0; width: 12px; height: 12px }
+</style>
+<p><span>Tiếng Việt có dấu</span> <span>Cây cối và đồi núi</span></p>
+<img alt="Two color PNG">
+<video preload="auto" muted playsinline></video>
+<svg class="chart" width="120" height="60" viewBox="0 0 120 60">
+  <defs>
+    <linearGradient id="price">
+      <stop offset="0" stop-color="#dc2440"/>
+      <stop offset="1" class="fade"/>
+    </linearGradient>
+  </defs>
+  <rect class="area" width="40" height="12"/>
+  <rect class="interval" x="48" y="0" width="24" height="60"/>
+  <path class="series" d="M8 48 L60 12 L112 48"/>
+  <rect class="capture" width="120" height="60"/>
+</svg>
+<svg id="quotes" width="90" height="60" viewBox="0 0 90 60">
+  <path d="M0 30 H90" stroke="#1264ce" stroke-width="6"/>
+</svg>
+<button id="switch" type="button">Nến</button>
+<div id="marker"></div>
+<script>
+  document.getElementById("switch").onclick = () => {
+    const chart = document.getElementById("quotes");
+    chart.innerHTML = ["up", "down", "flat"].map((kind, i) => `
+      <g class="${kind}" transform="translate(${i * 30},0)">
+        <path class="wick" d="M15 4 V56"/>
+        <path class="body" d="M7 18 H23 V42 H7 Z"/>
+      </g>`).join("");
+  };
+  const image = document.querySelector("img");
+  const video = document.querySelector("video");
+  const canvas = document.createElement("canvas");
+  canvas.width = 80;
+  canvas.height = 16;
+  const pen = canvas.getContext("2d");
+  pen.fillStyle = "#0078c8";
+  pen.fillRect(0, 0, 40, 16);
+  pen.fillStyle = "#efb535";
+  pen.fillRect(40, 0, 40, 16);
+  function ready() {
+    if (!image.naturalWidth || !video.videoWidth) return;
+    const series = document.querySelector(".series");
+    if (series.hasAttribute("stroke") || series.hasAttribute("style") ||
+        document.querySelector(".area").hasAttribute("fill") ||
+        document.querySelector("stop").getAttribute("stop-color") !== "#dc2440") {
+      document.title = "SVG mutation failed";
+      return;
+    }
+    const lines = document.querySelectorAll("span");
+    document.title = image.naturalWidth === 80 && video.videoWidth === 1280 && video.videoHeight === 720 &&
+      lines[1].offsetTop - lines[0].offsetTop === 32 &&
+      lines[1].textContent.normalize("NFC") === "Cây cối và đồi núi"
+      ? "Content ready" : "Content layout failed";
+  }
+  image.onload = ready;
+  // Match sites that defer loading images until the viewport reaches them.
+  if (typeof IntersectionObserver !== "function") {
+    document.title = "IntersectionObserver failed";
+  } else {
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.target === image && entry.isIntersecting)) return;
+      observer.disconnect();
+      image.src = canvas.toDataURL("image/png");
+    });
+    observer.observe(image);
+  }
+  video.onloadeddata = ready;
+  video.onclick = () => video.play().catch(() => document.title = "Playback failed");
+  video.onended = () => {
+    window.addEventListener("wheel", event => {
+      if (event.deltaMode !== 0 || !event.deltaY) {
+        document.title = "Wheel units failed";
+        return;
+      }
+      let frames = 0;
+      const marker = document.querySelector("#marker");
+      function tick() {
+        marker.style.background = "rgb(" + (++frames * 11) + ", 31, 196)";
+        if (frames < 16) requestAnimationFrame(tick);
+        else document.title = scrollY > 0 ? "Animation complete" : "Scroll failed";
+      }
+      requestAnimationFrame(tick);
+    }, {once: true, passive: true});
+    document.title = "Playback ended";
+  };
+  video.onerror = () => document.title = "Video failed";
+  video.src = location.search === "?mp4" ? "colors.mp4" : "colors.webm";
+  ready();
+</script>
+</html>
